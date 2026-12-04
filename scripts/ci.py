@@ -6,9 +6,7 @@ them, so this does not pass `--gate`. A product repository, after someone has
 confirmed, uses
 `pdt check --gate --base origin/main`.
 
-Origin can require a status check before merge, but only an app that receives
-webhooks can post one. This script is what that app should run. It is not the
-app, and nothing on this machine is a stable host for one.
+GitHub Actions runs this script (.github/workflows/ci.yml).
 """
 
 from __future__ import annotations

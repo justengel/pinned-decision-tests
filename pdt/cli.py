@@ -6,6 +6,7 @@
   pdt impact ID
   pdt review [--base REF]
   pdt alt ID VALUE --why "..."
+  pdt alt ID VALUE --refresh
   pdt flip ID VALUE --rule "..." --why "..." --by NAME
   pdt confirm ID|--all --by NAME [--via AGENT] [--note "..."]
   pdt init
@@ -298,14 +299,69 @@ def _diff(root: Path, extra: list[str] | None = None) -> str:
     return p.stdout
 
 
+def _patch_files(root: Path, patch: Path) -> list[str]:
+    out = git(["apply", "--numstat", str(patch)], root).stdout
+    return [l.split("\t")[-1] for l in out.splitlines() if "\t" in l]
+
+
+def _restore(root: Path, tree: str, files: list[str]) -> None:
+    """Put the index back to ``tree`` and the patch's files back to that index."""
+    git(["read-tree", tree], root)
+    for f in files:
+        tracked = git(["ls-files", "--error-unmatch", "--", f], root).returncode == 0
+        if tracked:
+            git(["checkout", "--", f], root)
+        elif (root / f).is_file():
+            (root / f).unlink()
+
+
+def _refresh_alt(g: Graph, n, rej: Rejected) -> int:
+    """Re-cut a stale rejected-option patch against the current code (git 3-way merge)."""
+    patch = g.dir / rej.patch
+    if not patch.is_file():
+        _out(f"{DIR}/{rej.patch} is missing. Edit the code to {rej.value!r}, then run: "
+             f"pdt alt {n.id} {rej.value}")
+        return 2
+    if _diff(g.root).strip():
+        _out("The working tree has unstaged changes outside decisions/. "
+             "Stage or commit them first, so the refresh can put the code back exactly.")
+        return 2
+    tree = git(["write-tree"], g.root)
+    if tree.returncode != 0:
+        _out(f"git write-tree failed (unmerged files?):\n{tree.stderr}")
+        return 1
+    tree_id = tree.stdout.strip()
+    files = _patch_files(g.root, patch)
+    merged = apply(g.root, patch, "--3way")
+    fresh = git(["diff", "--relative", tree_id, "--", ".", f":(exclude){DIR}"], g.root).stdout
+    _restore(g.root, tree_id, files)
+    if _diff(g.root).strip():
+        _out("Refresh could not restore the working tree. Check `git status`.")
+        return 1
+    if merged.returncode != 0 or not fresh.strip() or "<<<<<<<" in fresh:
+        _out(f"Could not refresh {DIR}/{rej.patch} automatically: the code it changes was rewritten.\n"
+             f"{merged.stderr.strip()}\n"
+             f"Edit the code to {rej.value!r} by hand, then run: pdt alt {n.id} {rej.value}\n"
+             "That re-records the patch and puts the chosen code back.")
+        return 1
+    patch.write_text(fresh, encoding="utf-8", newline="\n")
+    _out(f"refreshed {n.id}: {DIR}/{rej.patch} now applies to the current code; code unchanged. "
+         "Run pdt check to confirm it still pins.")
+    return 0
+
+
 def cmd_alt(args) -> int:
     g = _graph(args)
     n = g.nodes.get(args.id)
     if n is None or n.kind != "decision":
         _out(f"No decision named {args.id}.")
         return 2
-    if any(a.value == args.value for a in n.rejected) and not args.why:
-        pass
+    if args.refresh:
+        rej = next((a for a in n.rejected if a.value == args.value and a.patch), None)
+        if rej is None:
+            _out(f"{n.id} has no rejected option {args.value!r} with a patch to refresh.")
+            return 2
+        return _refresh_alt(g, n, rej)
     diff = _diff(g.root)
     if not diff.strip():
         _out("The working tree has no unstaged change outside decisions/.\n"
@@ -442,7 +498,7 @@ def cmd_init(args) -> int:
         notes.append(_write_file(root / "AGENTS.md", src.read_text(encoding="utf-8"), force=force))
     if args.with_skill:
         notes += _copy_tree(share / "skills" / "pinned-decisions",
-                            root / "skills" / "pinned-decisions", force=force)
+                            root / args.skill_dir / "pinned-decisions", force=force)
     if args.with_pre_commit:
         src = share / "templates" / "pre-commit-pdt-check"
         hook = root / ".git" / "hooks" / "pre-commit"
@@ -489,6 +545,8 @@ def main(argv: list[str] | None = None) -> int:
 
     a = sub.add_parser("alt", help="record the working-tree edit as a rejected option, then restore")
     a.add_argument("id"); a.add_argument("value"); a.add_argument("--why", default="")
+    a.add_argument("--refresh", action="store_true",
+                   help="re-cut a stale patch against the current code (3-way merge); code is left unchanged")
     a.set_defaults(fn=cmd_alt)
 
     f = sub.add_parser("flip", help="switch the code to a rejected option (a person's action)")
@@ -509,7 +567,10 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--force", action="store_true", help="overwrite existing scaffold files")
     i.add_argument("--with-agents", action="store_true", help="copy AGENTS.md into the project root")
     i.add_argument("--with-skill", action="store_true",
-                   help="copy skills/pinned-decisions/ (portable Agent Skill)")
+                   help="copy the portable Agent Skill into --skill-dir")
+    i.add_argument("--skill-dir", default=".agents/skills",
+                   help="skills folder in the project (default .agents/skills; "
+                        "Claude Code reads .claude/skills)")
     i.add_argument("--with-pre-commit", action="store_true",
                    help="install templates/pre-commit-pdt-check as .git/hooks/pre-commit")
     i.set_defaults(fn=cmd_init)

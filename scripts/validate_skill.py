@@ -1,12 +1,12 @@
-"""Validate the portable skill, share bundle, and AGENTS/template sync.
+"""Validate the portable skill (Agent Skills layout).
 
 Exit 0 when:
 - skills/pinned-decisions/SKILL.md has valid frontmatter; name matches folder
-- relative links from the skill (and one-level references) resolve
-- AGENTS.md == templates/AGENTS.md == pdt/share/AGENTS.md
-- skills/ tree matches pdt/share/skills/
-- templates/pre-commit matches share
-- no engine-vendor string under skills/, templates/, pdt/ (except docs examples)
+- relative links from the skill (and one-level references) resolve inside it
+- the files the wheel bundles for `pdt init` exist (see pyproject.toml)
+
+There is one copy of each file: the wheel bundles the repo-root files at build
+time, so nothing can drift.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = ROOT / "skills" / "pinned-decisions"
 SKILL = SKILL_DIR / "SKILL.md"
-NEEDLE = "go" + "dot"
 
 
 def fail(msg: str) -> None:
@@ -91,42 +90,6 @@ def check_links(base: Path, text: str, label: str, *, within: Path) -> None:
             fail(f"{label}: broken link {href} -> {target}")
 
 
-def same_text(a: Path, b: Path) -> None:
-    if a.read_text(encoding="utf-8") != b.read_text(encoding="utf-8"):
-        fail(f"{a.relative_to(ROOT)} != {b.relative_to(ROOT)}")
-
-
-def same_tree(a: Path, b: Path) -> None:
-    if not a.is_dir() or not b.is_dir():
-        fail(f"expected directories {a} and {b}")
-    a_files = {p.relative_to(a).as_posix() for p in a.rglob("*") if p.is_file()}
-    b_files = {p.relative_to(b).as_posix() for p in b.rglob("*") if p.is_file()}
-    if a_files != b_files:
-        fail(f"file set mismatch {a.relative_to(ROOT)} vs {b.relative_to(ROOT)}: "
-             f"only_a={sorted(a_files - b_files)} only_b={sorted(b_files - a_files)}")
-    for rel in sorted(a_files):
-        if (a / rel).read_bytes() != (b / rel).read_bytes():
-            fail(f"content mismatch {rel} under skills vs pdt/share/skills")
-
-
-def no_vendor(paths: list[Path]) -> None:
-    hits = []
-    for base in paths:
-        if not base.exists():
-            continue
-        for path in base.rglob("*"):
-            if not path.is_file() or "__pycache__" in path.parts:
-                continue
-            if path.suffix not in {".py", ".md", ".toml", ".txt", ".sh"} and path.name not in (
-                "pdt-check", "pre-commit-pdt-check",
-            ):
-                continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if NEEDLE in text.lower():
-                hits.append(str(path.relative_to(ROOT)))
-    if hits:
-        fail(f"engine-vendor string in: {hits}")
-
 
 def main() -> int:
     if not SKILL.is_file():
@@ -146,19 +109,10 @@ def main() -> int:
     for ref in (SKILL_DIR / "references").glob("*.md"):
         check_links(ref, ref.read_text(encoding="utf-8"), ref.name, within=SKILL_DIR)
 
-    same_text(ROOT / "AGENTS.md", ROOT / "templates" / "AGENTS.md")
-    same_text(ROOT / "AGENTS.md", ROOT / "pdt" / "share" / "AGENTS.md")
-    same_tree(ROOT / "skills" / "pinned-decisions", ROOT / "pdt" / "share" / "skills" / "pinned-decisions")
-    same_text(
-        ROOT / "templates" / "pre-commit-pdt-check",
-        ROOT / "pdt" / "share" / "templates" / "pre-commit-pdt-check",
-    )
-
-    no_vendor([
-        ROOT / "skills", ROOT / "templates", ROOT / "pdt",
-        ROOT / "scripts", ROOT / "contrib" / "cursor-hooks",
-    ])
-    print("OK skill + share + agents sync")
+    for rel in ("AGENTS.md", "templates/pre-commit-pdt-check"):
+        if not (ROOT / rel).is_file():
+            fail(f"missing {rel} (bundled into the wheel for pdt init)")
+    print("OK skill")
     return 0
 
 

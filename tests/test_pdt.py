@@ -205,6 +205,45 @@ class PdtTest(unittest.TestCase):
         code, out = self.p.pdt("check")
         self.assertEqual(code, 1, out)
         self.assertIn("no longer applies", out)
+        self.assertIn("pdt alt list-shows-ten 25 --refresh", out)
+
+    def test_refresh_recuts_a_stale_patch_when_the_change_merges(self):
+        self.page_decision()
+        # Edit a context line of the patch (not the PAGE line itself).
+        self.p.write("tasks.py", TASKS.replace('ON_DUP = "keep_higher"\n\n', 'ON_DUP = "keep_higher"\n# paging\n', 1))
+        self.p.commit("nearby edit")
+        code, out = self.p.pdt("check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no longer applies", out)
+        before = (self.p.root / "tasks.py").read_text()
+        code, out = self.p.pdt("alt", "list-shows-ten", "25", "--refresh")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.p.root / "tasks.py").read_text(), before)
+        self.assertEqual(self.p.git("status", "--porcelain", "--", "tasks.py"), "")
+        self.assertIn("# paging", (self.p.root / "decisions/list-shows-ten.25.patch").read_text())
+        code, out = self.p.pdt("check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("pinned (25 fails)", out)
+
+    def test_refresh_asks_for_a_hand_edit_when_the_code_was_rewritten(self):
+        self.page_decision()
+        self.p.write("tasks.py", TASKS.replace("PAGE = 10", "PAGE_SIZE = 10").replace("[:PAGE]", "[:PAGE_SIZE]"))
+        code, out = self.p.pdt("alt", "list-shows-ten", "25", "--refresh")
+        self.assertEqual(code, 2, out)
+        self.assertIn("Stage or commit", out)
+        self.p.commit("rename")
+        before = (self.p.root / "tasks.py").read_text()
+        code, out = self.p.pdt("alt", "list-shows-ten", "25", "--refresh")
+        self.assertEqual(code, 1, out)
+        self.assertIn("by hand", out)
+        self.assertEqual((self.p.root / "tasks.py").read_text(), before)
+        self.assertEqual(self.p.git("status", "--porcelain", "--", "tasks.py"), "")
+        # The documented fallback: edit to the rejected option, run alt again.
+        self.p.edit("PAGE_SIZE = 10", "PAGE_SIZE = 25")
+        code, out = self.p.pdt("alt", "list-shows-ten", "25")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PAGE_SIZE = 10", (self.p.root / "tasks.py").read_text())
+        self.assertIn("+PAGE_SIZE = 25", (self.p.root / "decisions/list-shows-ten.25.patch").read_text())
 
     def test_the_gate_needs_a_person_and_a_code_change_makes_it_stale(self):
         self.page_decision()
@@ -394,7 +433,7 @@ class PdtTest(unittest.TestCase):
             "[runner.pytest]\n"
             'match = "tests/**/*.py"\n'
             f'command = "{{bin}} -m pytest {{ref}} -q --tb=line"\n'
-            f'bin = "{PY}"\n'
+            f"bin = '{PY}'\n"  # TOML literal string: Windows paths contain backslashes
             'bin_env = "PYTHON_BIN"\n',
         )
 
@@ -589,11 +628,10 @@ class PdtTest(unittest.TestCase):
                     hits.append(str(path.relative_to(ROOT)))
         self.assertEqual(hits, [], f"engine-specific string found in: {hits}")
 
-    def test_agents_md_matches_template_and_names_core_commands(self):
+    def test_agents_md_is_the_init_source_and_names_core_commands(self):
+        from pdt.share import share_dir
         root = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-        tmpl = (ROOT / "templates" / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertEqual(root, tmpl)
-        self.assertEqual(root, (ROOT / "pdt" / "share" / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertEqual(root, (share_dir() / "AGENTS.md").read_text(encoding="utf-8"))
         for needle in (
             "[[constraint]]", "[runner.", "PLANNED", "BLOCKED", "SKIPPED",
             "--gate", "pdt brief", "pdt impact", "pdt confirm", "--via",
@@ -616,7 +654,10 @@ class PdtTest(unittest.TestCase):
         self.assertEqual((dest / "decisions" / "config.toml").read_text(encoding="utf-8"), before)
         self.assertEqual(main(["--root", str(dest), "init", "--with-agents", "--with-skill"]), 0)
         self.assertTrue((dest / "AGENTS.md").is_file())
-        self.assertTrue((dest / "skills" / "pinned-decisions" / "SKILL.md").is_file())
+        self.assertTrue((dest / ".agents" / "skills" / "pinned-decisions" / "SKILL.md").is_file())
+        self.assertEqual(main(["--root", str(dest), "init", "--with-skill",
+                               "--skill-dir", ".claude/skills"]), 0)
+        self.assertTrue((dest / ".claude" / "skills" / "pinned-decisions" / "SKILL.md").is_file())
 
     def test_large_feature_file_loads_and_rewrites(self):
         path = self.p.root / "decisions/listing.toml"
@@ -858,15 +899,17 @@ class PdtTest(unittest.TestCase):
     def test_skip_condition_reports_skipped_not_blocked(self):
         self._write_pytest_runner()
         self.p.write("tests/test_ok.py", "def test_ok():\n    assert True\n")
+        import platform
+        host = platform.system().lower()  # skip on whatever host runs the test
         path = self.p.root / "decisions/listing.toml"
         path.write_text(
             path.read_text(encoding="utf-8").rstrip()
             + "\n\n[[decision]]\n"
             'id = "skip-on-linux"\n'
-            'rule = "Skipped on linux hosts."\n'
+            'rule = "Skipped on this host."\n'
             'why = "platform gate"\n'
             'test = "tests/test_ok.py::test_ok"\n'
-            'skip = "platform:linux"\n'
+            f'skip = "platform:{host}"\n'
             'covers = ["tasks.py"]\n\n'
             "[[decision.rejected]]\n"
             'value = "always-run"\n'
@@ -874,15 +917,13 @@ class PdtTest(unittest.TestCase):
             encoding="utf-8",
             newline="\n",
         )
-        import platform
         code, out = self.p.pdt("check", "--only", "skip-on-linux")
         self.assertEqual(code, 0, out)
-        if platform.system().lower() == "linux":
-            self.assertIn("SKIPPED", out)
-            gate = self.p.pdt("check", "--gate", "--only", "skip-on-linux")
-            # Still fails gate for guessed, but not for blocked/planned
-            self.assertNotIn("blocked, requirement missing", gate[1])
-            self.assertNotIn("planned, needs a runnable test", gate[1])
+        self.assertIn("SKIPPED", out)
+        gate = self.p.pdt("check", "--gate", "--only", "skip-on-linux")
+        # Still fails gate for guessed, but not for blocked/planned
+        self.assertNotIn("blocked, requirement missing", gate[1])
+        self.assertNotIn("planned, needs a runnable test", gate[1])
 
     def test_impact_lists_references_and_check_notes_changes(self):
         self.page_decision()

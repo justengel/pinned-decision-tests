@@ -71,7 +71,8 @@ class Report:
                 if state == "unpinned":
                     out.append(f"{r.id}: unpinned, verification still passes with {alt!r}")
                 elif state == "no-apply":
-                    out.append(f"{r.id}: the patch for {alt!r} no longer applies")
+                    out.append(f"{r.id}: the patch for {alt!r} no longer applies; "
+                               f"run: pdt alt {r.id} {_shell_word(alt)} --refresh")
             for msg in r.example_fails:
                 out.append(f"{r.id}: {msg}")
         for r in self.decisions.values():
@@ -83,6 +84,10 @@ class Report:
         if gate and len(self.changed) > self.budget:
             out.append(f"budget: {len(self.changed)} decisions changed, the budget is {self.budget}")
         return out
+
+
+def _shell_word(s: str) -> str:
+    return s if s and all(c.isalnum() or c in "-_.:/=+" for c in s) else '"' + s.replace('"', '\\"') + '"'
 
 
 def sh(cmd: str, cwd: Path, timeout: int) -> Run:

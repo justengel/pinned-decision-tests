@@ -4,7 +4,7 @@ Agent-neutral rules for working in a project that uses `decisions/` and `pdt`. W
 
 Portable Agent Skill (installable with standard skill installers; self-contained): [skills/pinned-decisions/SKILL.md](skills/pinned-decisions/SKILL.md). Prefer `npx skills add justengel/pinned-decision-tests --skill pinned-decisions` (or a local checkout) so the skill lands in your agent’s skills folder.
 
-**Adopting this repo’s tool in another project:** copy this file to the other repo’s root (or `templates/AGENTS.md`, the same text), and/or install the skill (`pdt init --with-agents --with-skill`, or the skills CLI).
+**Adopting this repo’s tool in another project:** copy this file to the other repo’s root and/or install the skill (`pdt init --with-agents --with-skill`, or the skills CLI).
 
 ---
 
@@ -75,6 +75,7 @@ Record only if a sensible person might have chosen the other way, and only if it
 2. Verification: words only; or `check`; or `test` matched by a configured runner.
 3. Record rejected code with `pdt alt <id> <value> --why "…"`. Never write a patch by hand.
 4. Named rejection without a patch → `rejected.no-patch` once verification can run (not while PLANNED/BLOCKED).
+5. Keep it small: only forks the person would have been asked about. Most facts are a one-line `[[constraint]]`.
 
 ---
 
@@ -94,6 +95,12 @@ pdt flip <id> <value> --rule "…" --why "…" --by <person>
 
 - **Do not** invent a confirmation. **Do not** edit `confirmed.jsonl` by hand. **Do not** run `pdt flip` unless the person asked.
 - An agent may run `pdt confirm` **only** after the person explicitly said yes, and **must** pass `--via <agent-id>` (person is `--by`; agent is `--via`). Confirm without `--via` is for the person running the CLI themselves.
+
+---
+
+## When a patch no longer applies
+
+`pdt check` says `the patch for '<value>' no longer applies`. Run `pdt alt <id> <value> --refresh` (stage or commit first). If it reports a conflict, edit the code to the rejected option by hand and run `pdt alt <id> <value>`; it saves the patch and restores the chosen code. Then `pdt check`.
 
 ---
 

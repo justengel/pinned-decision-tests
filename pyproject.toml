@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
 
 [project]
 name = "pinned-decision-tests"
@@ -44,8 +44,12 @@ Documentation = "https://github.com/justengel/pinned-decision-tests/blob/main/do
 [project.scripts]
 pdt = "pdt.cli:main"
 
-[tool.setuptools.packages.find]
-include = ["pdt*"]
+[tool.hatch.build.targets.wheel]
+packages = ["pdt"]
 
-[tool.setuptools.package-data]
-pdt = ["share/**/*"]
+# One source of truth: the wheel bundles the repo-root copies that
+# `pdt init` scaffolds. Nothing is duplicated under pdt/ in git.
+[tool.hatch.build.targets.wheel.force-include]
+"AGENTS.md" = "pdt/share/AGENTS.md"
+"skills/pinned-decisions" = "pdt/share/skills/pinned-decisions"
+"templates" = "pdt/share/templates"

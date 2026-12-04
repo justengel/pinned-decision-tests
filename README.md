@@ -21,10 +21,12 @@
 
 <!-- toc -->
 - [Why](#why)
+- [Minimal path](#minimal-path)
 - [How it fits together](#how-it-fits-together)
 - [60-second quickstart](#60-second-quickstart)
 - [Core concepts](#core-concepts)
 - [Runner config](#runner-config)
+- [When a rejected-option patch goes stale](#when-a-rejected-option-patch-goes-stale)
 - [Agent integration](#agent-integration)
 - [CI and pre-commit](#ci-and-pre-commit)
 - [FAQ](#faq)
@@ -37,6 +39,33 @@
 AI agents (and busy teammates) make product choices while building: page size, error shape, storage format, security boundaries. Most of the time you would have said “use your best guess” — but those guesses pile up into the product, and nothing stops the next edit from undoing a choice you already confirmed.
 
 ADRs document intent; they drift. Unit tests lock behavior; they don’t say what was rejected or that a person accepted the meaning. **Pinned decision tests** sit in between: a short, reviewable list of forks, each held by a check that fails when the rejected option is swapped back in.
+
+## Minimal path
+
+You don't write these by hand. The agent records the decisions and writes the tests; you answer the questions it would otherwise have interrupted you with, in one batch, when it suits you.
+
+1. **Install once:** `pipx install "git+https://github.com/justengel/pinned-decision-tests.git"`
+2. **Set up the project:** `pdt init --with-agents --with-skill` (adds `decisions/`, `AGENTS.md`, and the agent skill).
+3. **Work as usual.** When the agent makes a choice you would have been asked about (page size, error shape, a limit), it writes a one-line rule, the option it rejected, and a test that fails if the rejected option comes back.
+4. **Review:** `pdt brief` lists the open choices on one screen. Say yes and the agent confirms the ones you accept; or change your mind and the agent flips the code.
+5. **Before merge:** `pdt check` proves every recorded choice is still held by a test.
+
+That is the whole loop. Everything below (statuses, runners, `--gate`, `impact`, `flip`) is there when you need it.
+
+**Keep it small.** A decision is only a fork you would have stopped to be asked about; names, helper structure, and loop style never are. Plain facts go in a one-line `[[constraint]]` with no test. `budget` in `decisions/config.toml` (5 from `pdt init`) caps how many decisions one change may add or edit; `pdt check --gate` fails past it, so the list stays short enough to read.
+
+### Local branches only (nothing committed)
+
+The decisions can live on your machine for the length of a ticket and never reach the main branch:
+
+```bash
+echo "decisions/" >> .git/info/exclude   # untracked, local to this clone
+pdt init
+# … work, let the agent record and pin, review with pdt brief / pdt check …
+# merge the ticket as usual; decisions/ was never committed
+```
+
+The tests the agent wrote to pin a choice live in your normal test folders, so the behaviour stays protected after `decisions/` is gone. Delete `decisions/` (or keep it locally) when the ticket is done. To share decisions with a reviewer instead, commit `decisions/` on the branch and `git rm -r --cached decisions/` before you merge.
 
 ## How it fits together
 
@@ -123,6 +152,7 @@ pdt check [--gate] [--base REF] [--only ID ...] [--no-pins]
 pdt impact ID
 pdt review [--base REF]
 pdt alt ID VALUE --why "..."
+pdt alt ID VALUE --refresh
 pdt confirm ID|--all --by NAME [--via AGENT]
 pdt flip ID VALUE --rule "..." --why "..." --by NAME
 ```
@@ -175,14 +205,31 @@ bin = "bash"
 
 See [docs/design.md](docs/design.md) for placeholders, `need_files` / `need_env`, and pass/fail patterns.
 
+Checks and runner commands run through your shell, like Makefile targets. Only run `pdt check` in a repository whose `decisions/` you trust (see [SECURITY.md](SECURITY.md)).
+
+## When a rejected-option patch goes stale
+
+Each rejected option is stored as a small patch (`decisions/<id>.<value>.patch`). When the code around it changes, the patch can stop applying and `pdt check` reports:
+
+```text
+list-shows-ten: the patch for '25' no longer applies; run: pdt alt list-shows-ten 25 --refresh
+```
+
+1. **Refresh:** `pdt alt <id> <value> --refresh` re-applies the old patch to the current code with a git 3-way merge and saves the result as the new patch. Your code is left exactly as it was. Commit or stage your changes first.
+2. **If the code was rewritten** and the merge conflicts, refresh changes nothing and says so. Edit the code to the rejected option by hand, then run `pdt alt <id> <value>`: it saves the new patch and puts your chosen code back.
+3. Run `pdt check` to confirm it still pins. An agent following the skill does both steps itself.
+
 ## Agent integration
 
-1. Ship [AGENTS.md](AGENTS.md) in the adopting repo (`pdt init --with-agents`), **or**
-2. Install the portable skill (standard layout: `skills/pinned-decisions/SKILL.md`):
+Two standard, agent-neutral ways; use either or both:
+
+1. **[AGENTS.md](AGENTS.md)** in the project root (`pdt init --with-agents`). Codex, Cursor, GitHub Copilot and others read it. Claude Code reads `CLAUDE.md`; add the line `@AGENTS.md` to it.
+2. **The Agent Skill** ([agentskills.io](https://agentskills.io/specification) layout, source in [`skills/pinned-decisions/`](skills/pinned-decisions/)):
 
 ```bash
-npx skills add justengel/pinned-decision-tests --skill pinned-decisions
-# or: pdt init --with-skill
+npx skills add justengel/pinned-decision-tests --skill pinned-decisions   # picks the folder per agent
+pdt init --with-skill                              # copies to .agents/skills/ (Codex, Cursor, Copilot, Gemini CLI)
+pdt init --with-skill --skill-dir .claude/skills   # Claude Code
 ```
 
 <details>
@@ -209,7 +256,7 @@ python scripts/ci.py          # this repo
 pdt check --gate --base origin/main   # adopting repos after confirmations exist
 ```
 
-GitHub Actions workflow in this repo: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (Python 3.11–3.13).
+GitHub Actions workflow in this repo: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (Python 3.11–3.13 on Linux, plus Windows).
 
 Optional pre-commit hook: [templates/pre-commit-pdt-check](templates/pre-commit-pdt-check) (`pdt init --with-pre-commit`).
 
@@ -245,7 +292,8 @@ That’s **PLANNED** (exit 0 on `pdt check`, fails `--gate`). Ship the record ea
 
 ## Status
 
-- Package: `pinned-decision-tests` on PyPI (CLI: `pdt`) · version see [CHANGELOG.md](CHANGELOG.md)
+- **Experimental (0.x).** The record format may still change before 1.0; [CHANGELOG.md](CHANGELOG.md) will say how to migrate.
+- Package: `pinned-decision-tests` (CLI: `pdt`) · version see [CHANGELOG.md](CHANGELOG.md)
 - Tests: `python -m unittest tests.test_pdt` · full: `python scripts/ci.py`
 - Examples: `todo-list` (Rust + `check`), `pytest-shortener` (pytest + `test`), `design-only` (constraints + planned)
 

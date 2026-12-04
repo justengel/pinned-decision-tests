@@ -21,6 +21,7 @@ In the pinned-decision-tests repository, the same rules also live in root `AGENT
 2. **New boundary:** `[[constraint]]` with `id` / `rule` in `decisions/<feature>.toml`.
 3. **New fork:** `[[decision]]` with `id`, `rule`, ≥1 `[[decision.rejected]]`. Verify with words, `check = "…"`, or `test = "…"` matched by a user-defined `[runner.*]` (no built-in languages/engines).
 4. **Rejected code:** `pdt alt <id> <value> --why "…"`. Never write patches by hand.
+   Stale patch ("no longer applies"): `pdt alt <id> <value> --refresh`; on conflict, edit the code to the rejected option and run `pdt alt <id> <value>`.
 5. **Finish:** run `pdt check`; fix failures/unpinned. Do not invent confirmations.
 
 ## Statuses (short)

@@ -247,6 +247,7 @@ pdt summary                            # all decisions/constraints + rejected
 pdt brief                              # open (guessed) decisions only — one screen
 pdt impact ID                          # docs/tests that still reference id / key terms
 pdt alt ID VALUE --why "..."           # record working-tree edit as rejected patch
+pdt alt ID VALUE --refresh            # re-cut a stale patch against current code (3-way); code unchanged
 pdt confirm ID|--all --by NAME [--via AGENT] [--note "..."]
 pdt flip ID VALUE --rule "..." --why "..." --by NAME
 ```
