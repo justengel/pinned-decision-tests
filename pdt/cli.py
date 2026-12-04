@@ -1,0 +1,518 @@
+"""pdt: pinned decision tests.
+
+  pdt check [--gate] [--base REF] [--only ID ...] [--no-pins]
+  pdt summary
+  pdt brief
+  pdt impact ID
+  pdt review [--base REF]
+  pdt alt ID VALUE --why "..."
+  pdt flip ID VALUE --rule "..." --why "..." --by NAME
+  pdt confirm ID|--all --by NAME [--via AGENT] [--note "..."]
+  pdt init
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+from . import ledger, records
+from .graph import CONFIG, DIR, Graph, Rejected, find_root, load
+from .runner import Report, apply, git, run
+
+MARK = {
+    "pass": "✓", "fail": "✗", "unchecked": "·",
+    "planned": "○", "blocked": "▣", "skipped": "–",
+}
+
+
+def _out(text: str = "") -> None:
+    sys.stdout.buffer.write((text + "\n").encode("utf-8", "replace"))
+    sys.stdout.flush()
+
+
+def _slug(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-") or "alt"
+
+
+def _graph(args) -> Graph:
+    root = Path(args.root).resolve() if args.root else find_root(Path.cwd())
+    if root is None or not (root / DIR).is_dir():
+        _out(f"No {DIR}/ folder found here or above. Run: pdt init")
+        sys.exit(2)
+    return load(root)
+
+
+def _problems(g: Graph) -> bool:
+    for p in g.problems:
+        _out(f"ERROR {p.code}  {p.node}\n  {p.message}\n  Fix: {p.fix}")
+    return bool(g.problems)
+
+
+def _render_rule(g: Graph, rid: str, r, kind_label: str = "") -> list[str]:
+    n = g.nodes[rid]
+    rejected = ", ".join(repr(a.value) for a in n.rejected) or "—"
+    if r.check == "unchecked":
+        state = "WORDS ONLY"
+    elif r.check == "planned":
+        state = "PLANNED"
+    elif r.check == "blocked":
+        state = "BLOCKED"
+    elif r.check == "skipped":
+        state = "SKIPPED"
+    elif r.check == "fail":
+        state = "CHECK FAILS"
+    elif not r.pins:
+        state = "passes"
+    else:
+        parts = []
+        for alt, s in r.pins.items():
+            parts.append({"pinned": f"{alt} fails", "unpinned": f"UNPINNED: {alt} still passes",
+                          "no-apply": f"STALE PATCH: {alt}", "no-patch": f"no patch for {alt}"}[s])
+        state = ("pinned (" if r.pinned else "") + "; ".join(parts) + (")" if r.pinned else "")
+    mark = MARK.get(r.check, "!")
+    if r.check == "pass" and not r.pinned and r.pins:
+        mark = "!"
+    prefix = f"{kind_label} " if kind_label else ""
+    rule = n.rule or rid
+    lines = [f"{mark} {prefix}{rid:<22} {rule}  {state}"]
+    if n.kind == "decision":
+        lines.append(f"  {'':<22} rejected: {rejected}")
+        if r.review == "confirmed":
+            review = f"confirmed {r.review_note}"
+        elif r.review == "guessed" and r.review_note:
+            review = f"GUESSED: {r.review_note}"
+        elif r.review == "guessed":
+            review = "GUESSED: needs a person"
+        elif r.review == "stale":
+            review = f"STALE: {r.review_note}"
+        else:
+            review = ""
+        if review:
+            lines.append(f"  {'':<22} {review}")
+    if r.check in ("fail", "planned", "blocked", "skipped") and r.check_output:
+        lines += ["    " + l for l in r.check_output.splitlines()]
+    for alt, s in r.pins.items():
+        if s == "no-apply":
+            lines += ["    " + l for l in r.pin_output.get(alt, "").splitlines()]
+    return lines
+
+
+def render(g: Graph, rep: Report) -> list[str]:
+    lines = []
+    for w in rep.warnings:
+        lines.append(w)
+    for rid, r in rep.decisions.items():
+        lines += _render_rule(g, rid, r)
+    for rid, r in rep.constraints.items():
+        lines += _render_rule(g, rid, r, kind_label="constraint")
+    for aid, a in rep.assumptions.items():
+        mark = {"holds": "✓", "broken": "✗", "unchecked": "·"}[a.status]
+        lines.append(f"{mark} {aid:<22} assumption {a.status}")
+        if a.status == "broken":
+            lines += ["    " + l for l in a.output.splitlines()]
+    if rep.changed:
+        lines.append(f"changed in this PR: {len(rep.changed)} decision(s), budget {rep.budget}: {', '.join(rep.changed)}")
+    for note in rep.impact_notes:
+        lines.append(note)
+    return lines
+
+
+def cmd_check(args) -> int:
+    g = _graph(args)
+    bad = _problems(g)
+    rep = run(g, only=args.only, base=args.base, pins=not args.no_pins)
+    for line in render(g, rep):
+        _out(line)
+    fails = rep.failures(gate=args.gate)
+    _out()
+    if bad or fails:
+        _out(f"FAIL  {len(g.problems)} record error(s), {len(fails)} failure(s)")
+        for f in fails:
+            _out(f"  - {f}")
+        return 1
+    _out("OK" + ("  (gate)" if args.gate else ""))
+    return 0
+
+
+def cmd_summary(args) -> int:
+    """Compact one-page list of active decisions/constraints + rejected options."""
+    g = _graph(args)
+    if g.problems:
+        _problems(g)
+    decisions = g.of_kind("decision")
+    constraints = g.of_kind("constraint")
+    assumptions = g.of_kind("assumption")
+    if not decisions and not constraints and not assumptions:
+        _out("No decisions or constraints recorded.")
+        return 0
+    if decisions:
+        _out("## Decisions")
+        for n in decisions:
+            rej = "; ".join(
+                f"{a.value}" + (f" ({a.why})" if a.why else "") for a in n.rejected
+            ) or "—"
+            line = f"- {n.id}: {n.rule}"
+            if n.why:
+                line += f" — {n.why}"
+            _out(line)
+            _out(f"  rejected: {rej}")
+        _out()
+    if constraints:
+        _out("## Constraints")
+        for n in constraints:
+            line = f"- {n.id}: {n.rule}"
+            if n.why:
+                line += f" — {n.why}"
+            _out(line)
+        _out()
+    if assumptions:
+        _out("## Assumptions")
+        for n in assumptions:
+            _out(f"- {n.id}: {n.text}")
+        _out()
+    return 0
+
+
+def cmd_brief(args) -> int:
+    """One plain screen of open (guessed) decisions for fast human confirm."""
+    g = _graph(args)
+    confirmed = ledger.read(g)
+    open_ids = []
+    for n in g.of_kind("decision"):
+        c = confirmed.get(n.id)
+        if c is None or c.hash != g.meaning_fingerprint(n.id):
+            open_ids.append(n.id)
+    if not open_ids:
+        _out("No open (guessed) decisions.")
+        return 0
+    _out("Open decisions — confirm with: pdt confirm <id> --by <you>\n")
+    for nid in open_ids:
+        n = g.nodes[nid]
+        picked = n.rule
+        rejected = "; ".join(
+            f"{a.value}" + (f" ({a.why})" if a.why else "") for a in n.rejected
+        ) or "—"
+        _out(f"{nid}")
+        _out(f"  picked:   {picked}")
+        if n.why:
+            _out(f"  why:      {n.why}")
+        _out(f"  rejected: {rejected}")
+        c = confirmed.get(nid)
+        if c is not None and c.hash != g.meaning_fingerprint(nid):
+            _out("  note:     confirmation reset since last edit")
+        _out()
+    return 0
+
+
+def cmd_impact(args) -> int:
+    g = _graph(args)
+    nid = args.id
+    if nid not in g.nodes:
+        _out(f"No decision or constraint named {nid}.")
+        return 2
+    from .impact import find_references
+    refs = find_references(g, nid)
+    n = g.nodes[nid]
+    _out(f"Impact of {nid} ({n.kind}): {n.rule or n.text}")
+    if not refs:
+        _out("No other docs or tests reference this id or its key terms.")
+        return 0
+    _out(f"{len(refs)} reference(s):")
+    for rel in refs:
+        _out(f"  - {rel}")
+    return 0
+
+
+def cmd_review(args) -> int:
+    g = _graph(args)
+    rep = run(g, base=args.base)
+    ids = rep.changed if args.base else list(rep.decisions)
+    order = {"stale": 0, "guessed": 1, "confirmed": 2}
+    ids.sort(key=lambda i: order.get(rep.decisions[i].review, 9))
+    _out(f"## Decisions{' changed in this PR' if args.base else ''}\n")
+    if not ids:
+        _out("No decisions changed.")
+    for i in ids:
+        n, r = g.nodes[i], rep.decisions[i]
+        _out(f"### {i}: {r.review}")
+        _out(f"**{n.rule}**" + (f" {n.why}" if n.why else ""))
+        for a in n.rejected:
+            pin = r.pins.get(a.value, "unchecked")
+            why = f": {a.why}" if a.why else ""
+            _out(f"- Rejected **{a.value}**{why} _({pin})_")
+        if n.examples:
+            _out(f"- {len(n.examples)} example(s)")
+        if n.assumes:
+            _out(f"- Assumes: {', '.join(g.nodes[a].text for a in n.assumes if a in g.nodes)}")
+        if n.depends:
+            _out(f"- Rests on: {', '.join(n.depends)}")
+        if r.review != "confirmed":
+            _out(f"\nConfirm: `pdt confirm {i} --by <you>`. "
+                 f"Flip: `pdt flip {i} <value> --rule \"...\" --why \"...\" --by <you>`.")
+        _out()
+    if rep.constraints and not args.base:
+        _out("## Constraints\n")
+        for i, r in rep.constraints.items():
+            n = g.nodes[i]
+            _out(f"- **{i}**: {n.rule}" + (f" ({r.check})" if r.check != "unchecked" else ""))
+        _out()
+    return 0
+
+
+def cmd_confirm(args) -> int:
+    g = _graph(args)
+    if _problems(g):
+        return 1
+    via = getattr(args, "via", None) or ""
+    note = args.note or ""
+    if getattr(args, "all", False):
+        ids = [n.id for n in g.of_kind("decision")]
+        if not ids:
+            _out("No decisions to confirm.")
+            return 0
+        for nid in ids:
+            c = ledger.append(g, nid, args.by, note, via=via)
+            n = g.nodes[nid]
+            extra = f" via {c.via}" if c.via else ""
+            _out(f"confirmed {nid} by {c.by}{extra}: {n.rule!r}")
+        return 0
+    nid = args.id
+    if not nid:
+        _out("Pass a decision id, or --all.")
+        return 2
+    n = g.nodes.get(nid)
+    if n is None or n.kind != "decision":
+        _out(f"No decision named {nid}.")
+        return 2
+    c = ledger.append(g, n.id, args.by, note, via=via)
+    extra = f" via {c.via}" if c.via else ""
+    _out(f"confirmed {n.id} by {c.by}{extra}: {n.rule!r}")
+    return 0
+
+
+def _diff(root: Path, extra: list[str] | None = None) -> str:
+    p = git(["diff", "--relative", *(extra or []), "--", ".", f":(exclude){DIR}"], root)
+    return p.stdout
+
+
+def cmd_alt(args) -> int:
+    g = _graph(args)
+    n = g.nodes.get(args.id)
+    if n is None or n.kind != "decision":
+        _out(f"No decision named {args.id}.")
+        return 2
+    if any(a.value == args.value for a in n.rejected) and not args.why:
+        pass
+    diff = _diff(g.root)
+    if not diff.strip():
+        _out("The working tree has no unstaged change outside decisions/.\n"
+             "Stage or commit the chosen version, edit the code to the rejected option, then run this again.")
+        return 2
+    name = f"{n.id}.{_slug(args.value)}.patch"
+    existing = next((a for a in n.rejected if a.value == args.value), None)
+    if existing and existing.patch:
+        name = existing.patch
+    patch = g.dir / name
+    patch.write_text(diff, encoding="utf-8", newline="\n")
+    undo = apply(g.root, patch, "-R")
+    if undo.returncode != 0 or _diff(g.root).strip():
+        _out(f"Saved {name}, but could not restore the chosen version. The working tree still differs:\n{undo.stderr}")
+        return 1
+    if existing is None:
+        if not args.why:
+            patch.unlink()
+            _out("A new rejected option needs --why: why a sensible person might pick it, and why it lost.")
+            return 2
+        n.rejected.append(Rejected(args.value, args.why, name))
+    else:
+        existing.patch = name
+        existing.why = args.why or existing.why
+    records.write(g, n)
+    _out(f"recorded {n.id}: rejected {args.value!r} as {DIR}/{name}; code restored")
+    return 0
+
+
+def cmd_flip(args) -> int:
+    g = _graph(args)
+    if _problems(g):
+        return 1
+    n = g.nodes.get(args.id)
+    rej = next((a for a in (n.rejected if n else []) if a.value == args.value), None)
+    if n is None or rej is None or not rej.patch:
+        _out(f"{args.id} has no recorded rejected option {args.value!r} with a patch.")
+        return 2
+    patch = g.dir / rej.patch
+    files = [l.split("\t")[-1] for l in git(["apply", "--numstat", str(patch)], g.root).stdout.splitlines()]
+    if set(_diff(g.root, ["--name-only"]).split()) & set(files):
+        _out(f"Unstaged edits touch {', '.join(files)}. Stage or commit them first.")
+        return 2
+    applied = apply(g.root, patch)
+    if applied.returncode != 0 or not _diff(g.root).strip():
+        _out(f"The patch for {args.value!r} no longer applies:\n{applied.stderr}")
+        return 1
+    back = git(["diff", "--relative", "-R", "--", *files], g.root).stdout
+    old_rule = n.rule
+    old_slug = _slug(old_rule)[:40]
+    new_name = f"{n.id}.was-{old_slug}.patch"
+    (g.dir / new_name).write_text(back, encoding="utf-8", newline="\n")
+    patch.unlink()
+    n.rejected = [
+        Rejected(old_rule, f"was the rule until flipped: {n.why}", new_name) if a is rej else a
+        for a in n.rejected
+    ]
+    n.rule, n.why = args.rule, args.why
+    records.write(g, n)
+    g = load(g.root)
+    ledger.append(g, n.id, args.by, f"flipped from {old_rule!r}")
+    _out(f"flipped {n.id}: now {args.rule!r}. The code changed; run pdt check, then commit.")
+    return 0
+
+
+_CONFIG_TEMPLATE = """\
+# Most pull requests add zero or one decision.
+# Prefer [[constraint]] for plain facts / hard boundaries.
+# Use [[decision]] only for real forks with [[decision.rejected]].
+# Level-3 tests need an explicit [runner.*] (no built-in language defaults):
+# [runner.pytest]
+# match = "tests/**/*.py"
+# command = "{bin} -m pytest {ref} -p pdt.plugins.pytest_plugin -q --tb=line"
+# bin = "python3"
+# bin_env = "PYTHON_BIN"
+# See docs/design.md or skills/pinned-decisions/references/runners.md.
+budget = 5
+timeout = 300
+"""
+
+_EXAMPLE_FEATURE = """\
+# Example feature file. Prefer [[constraint]] for plain facts.
+# Replace or delete this once you add real records.
+
+[[constraint]]
+id = "example-boundary"
+rule = "Replace this constraint with a real project boundary."
+why = "Scaffold from pdt init — not a product rule."
+"""
+
+
+def _write_file(path: Path, text: str, *, force: bool) -> str:
+    if path.exists() and not force:
+        return f"skip {path} (exists; pass --force to overwrite)"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return f"write {path}"
+
+
+def _copy_tree(src: Path, dest: Path, *, force: bool) -> list[str]:
+    notes = []
+    if not src.exists():
+        return [f"missing source {src}"]
+    for path in src.rglob("*"):
+        if path.is_dir():
+            continue
+        rel = path.relative_to(src)
+        target = dest / rel
+        if target.exists() and not force:
+            notes.append(f"skip {target} (exists; pass --force to overwrite)")
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(path.read_bytes())
+        if path.name in ("pre-commit-pdt-check", "pdt-check", "pre-commit"):
+            target.chmod(target.stat().st_mode | 0o111)
+        notes.append(f"write {target}")
+    return notes
+
+
+def cmd_init(args) -> int:
+    from .share import share_dir
+
+    root = Path(args.root or ".").resolve()
+    force = bool(args.force)
+    d = root / DIR
+    d.mkdir(exist_ok=True)
+    notes = [
+        _write_file(d / CONFIG, _CONFIG_TEMPLATE, force=force),
+        _write_file(d / "example.toml", _EXAMPLE_FEATURE, force=force),
+    ]
+    share = share_dir()
+    if args.with_agents:
+        src = share / "AGENTS.md"
+        notes.append(_write_file(root / "AGENTS.md", src.read_text(encoding="utf-8"), force=force))
+    if args.with_skill:
+        notes += _copy_tree(share / "skills" / "pinned-decisions",
+                            root / "skills" / "pinned-decisions", force=force)
+    if args.with_pre_commit:
+        src = share / "templates" / "pre-commit-pdt-check"
+        hook = root / ".git" / "hooks" / "pre-commit"
+        if (root / ".git").is_dir():
+            notes.append(_write_file(hook, src.read_text(encoding="utf-8"), force=force))
+            if hook.exists():
+                hook.chmod(hook.stat().st_mode | 0o111)
+        else:
+            dest = root / "pre-commit-pdt-check"
+            notes.append(_write_file(dest, src.read_text(encoding="utf-8"), force=force))
+            notes.append("note: no .git/ here; wrote pre-commit-pdt-check in the project root")
+    for line in notes:
+        _out(line)
+    _out(f"ready: {d}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="pdt", description="Pinned decision tests.")
+    ap.add_argument("--root", help="project root (the folder that holds decisions/)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    c = sub.add_parser("check", help="run checks, pin proofs, and assumptions")
+    c.add_argument("--gate", action="store_true",
+                   help="fail on planned/blocked, guessed/stale decisions, and budget")
+    c.add_argument("--base", help="git ref the pull request starts from")
+    c.add_argument("--only", nargs="*", help="only these decisions/constraints")
+    c.add_argument("--no-pins", action="store_true")
+    c.set_defaults(fn=cmd_check)
+
+    s = sub.add_parser("summary", help="compact one-page list of decisions and constraints")
+    s.set_defaults(fn=cmd_summary)
+
+    b = sub.add_parser("brief", help="one screen of open (guessed) decisions for fast confirm")
+    b.set_defaults(fn=cmd_brief)
+
+    imp = sub.add_parser("impact", help="list docs/tests that still reference an id")
+    imp.add_argument("id")
+    imp.set_defaults(fn=cmd_impact)
+
+    r = sub.add_parser("review", help="markdown list of decisions for a pull request")
+    r.add_argument("--base")
+    r.set_defaults(fn=cmd_review)
+
+    a = sub.add_parser("alt", help="record the working-tree edit as a rejected option, then restore")
+    a.add_argument("id"); a.add_argument("value"); a.add_argument("--why", default="")
+    a.set_defaults(fn=cmd_alt)
+
+    f = sub.add_parser("flip", help="switch the code to a rejected option (a person's action)")
+    f.add_argument("id"); f.add_argument("value")
+    f.add_argument("--rule", required=True, help="new one-sentence rule that is now true")
+    f.add_argument("--why", required=True); f.add_argument("--by", required=True)
+    f.set_defaults(fn=cmd_flip)
+
+    k = sub.add_parser("confirm", help="accept a decision as it stands (a person's action)")
+    k.add_argument("id", nargs="?", default=None, help="decision id (omit with --all)")
+    k.add_argument("--all", action="store_true", help="confirm every decision")
+    k.add_argument("--by", required=True)
+    k.add_argument("--via", default="", help="agent that relayed the person's yes")
+    k.add_argument("--note")
+    k.set_defaults(fn=cmd_confirm)
+
+    i = sub.add_parser("init", help="create decisions/ (+ optional AGENTS.md / skill / pre-commit)")
+    i.add_argument("--force", action="store_true", help="overwrite existing scaffold files")
+    i.add_argument("--with-agents", action="store_true", help="copy AGENTS.md into the project root")
+    i.add_argument("--with-skill", action="store_true",
+                   help="copy skills/pinned-decisions/ (portable Agent Skill)")
+    i.add_argument("--with-pre-commit", action="store_true",
+                   help="install templates/pre-commit-pdt-check as .git/hooks/pre-commit")
+    i.set_defaults(fn=cmd_init)
+
+    args = ap.parse_args(argv)
+    return args.fn(args)

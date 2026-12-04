@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pinned-decision-tests"
+version = "0.3.1"
+description = "Pinned decision tests: record agent choices as rules with rejected alternatives, held in place by checks or tests."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Justin Engel" }]
+keywords = [
+  "pdt",
+  "decisions",
+  "agents",
+  "testing",
+  "pinned-tests",
+  "agent-skills",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Software Development :: Testing",
+]
+dependencies = []  # stdlib only (tomllib, argparse, pathlib, …)
+
+[project.urls]
+Homepage = "https://github.com/justengel/pinned-decision-tests"
+Repository = "https://github.com/justengel/pinned-decision-tests"
+Issues = "https://github.com/justengel/pinned-decision-tests/issues"
+Changelog = "https://github.com/justengel/pinned-decision-tests/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/justengel/pinned-decision-tests/blob/main/docs/design.md"
+
+[project.scripts]
+pdt = "pdt.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pdt*"]
+
+[tool.setuptools.package-data]
+pdt = ["share/**/*"]

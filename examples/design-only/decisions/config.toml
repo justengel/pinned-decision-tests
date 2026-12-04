@@ -1,0 +1,11 @@
+budget = 5
+timeout = 60
+
+# Level-3 tests need an explicit runner. This fixture has no runner on purpose:
+# one decision points at a missing test file → PLANNED.
+# Example when you add a real test tree:
+# [runner.pytest]
+# match = "tests/**/*.py"
+# command = "{bin} -m pytest {ref} -q"
+# bin = "python3"
+# bin_env = "PYTHON_BIN"

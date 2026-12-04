@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="200" viewBox="0 0 780 200" role="img" aria-label="Sample pdt check output">
+  <rect width="780" height="200" rx="8" fill="#0d1117"/>
+  <text x="20" y="28" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8b949e">$ pdt check</text>
+  <text x="20" y="56" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#3fb950">✓ short-codes-are-seven  Short codes are 7 characters long.  pinned (5 fails)</text>
+  <text x="20" y="76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8b949e">                         rejected: '5'</text>
+  <text x="20" y="96" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#d29922">                         GUESSED: needs a person</text>
+  <text x="20" y="124" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#58a6ff">○ isbn-required-on-create Creating a book requires an ISBN.  PLANNED</text>
+  <text x="20" y="144" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8b949e">                         rejected: 'allow-missing-isbn'</text>
+  <text x="20" y="164" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#8b949e">· constraint prices-are-integer-cents Catalog prices are stored as integer cents.  WORDS ONLY</text>
+  <text x="20" y="188" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#3fb950">OK</text>
+</svg>

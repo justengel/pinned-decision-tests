@@ -1,0 +1,15 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 8c00e55..a0502e8 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -37,9 +37,7 @@ pub fn estimate_hours(minutes: u32) -> u32 {
+ pub fn upsert(list: &mut Vec<Task>, t: Task) {
+     match list.iter_mut().find(|old| old.title == t.title) {
+         Some(old) => {
+-            if t.priority > old.priority {
+-                *old = t;
+-            }
++            let _ = (old, t); // the first report stands
+         }
+         None => list.push(t),
+     }

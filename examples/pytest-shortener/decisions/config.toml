@@ -1,0 +1,8 @@
+budget = 3
+timeout = 60
+
+[runner.pytest]
+match = "tests/**/*.py"
+command = "{bin} -m pytest {ref} -p pdt.plugins.pytest_plugin -q --tb=line"
+bin = "python3"
+bin_env = "PYTHON_BIN"

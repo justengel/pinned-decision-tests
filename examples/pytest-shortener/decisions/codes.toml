@@ -1,0 +1,23 @@
+[[decision]]
+id = "short-codes-are-seven"
+rule = "Short codes are 7 characters long."
+why = "Long enough to avoid easy collisions in a demo corpus."
+test = "tests/test_codes.py::test_short_codes_are_seven"
+covers = ["shortener.py"]
+
+[[decision.rejected]]
+value = "5"
+why = "Shorter codes collide sooner in even a small set of URLs."
+patch = "short-codes-are-seven.5.patch"
+
+[[decision.example]]
+given = { url = "https://example.com/a" }
+expect = { length = 7 }
+
+[[decision.example]]
+given = { url = "https://example.com/b" }
+expect = { length = 7 }
+
+[[decision.example]]
+given = { url = "ftp://example.com/a" }
+error = "url must be http(s)"

@@ -1,0 +1,438 @@
+"""Load the decision graph from feature files under <root>/decisions/.
+
+Each *.toml (except config.toml) is a feature file that holds many nodes:
+[[assumption]], [[constraint]] (alias [[boundary]]), and [[decision]] tables.
+Confirmations, staleness, depends, and the PR budget are per decision id.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DIR = "decisions"
+CONFIG = "config.toml"
+LEDGER = "confirmed.jsonl"
+# Load order; "boundary" is accepted as an alias for constraint when reading.
+KINDS = ("assumption", "constraint", "decision")
+KIND_ALIASES = {"boundary": "constraint"}
+
+
+@dataclass
+class Rejected:
+    value: str
+    why: str = ""
+    patch: str = ""  # file name inside decisions/
+
+
+@dataclass
+class Example:
+    given: dict
+    expect: dict = field(default_factory=dict)
+    error: str = ""
+
+
+@dataclass
+class Node:
+    id: str
+    kind: str
+    path: Path                  # the feature file that holds this node
+    text: str = ""              # assumption wording
+    rule: str = ""              # decision/constraint: one sentence of what is true
+    why: str = ""
+    check: str = ""             # level 2: shell command from project root
+    test: str = ""              # level 3: runner-agnostic test target
+    covers: list[str] = field(default_factory=list)
+    depends: list[str] = field(default_factory=list)
+    assumes: list[str] = field(default_factory=list)
+    rejected: list[Rejected] = field(default_factory=list)
+    examples: list[Example] = field(default_factory=list)
+    requires: list[str] = field(default_factory=list)  # optional per-test override
+    skip: str = ""  # e.g. "platform:windows" → SKIPPED on that host
+
+    @property
+    def level(self) -> int:
+        if self.test:
+            return 3
+        if self.check:
+            return 2
+        return 1
+
+    @property
+    def alts(self) -> list[Rejected]:
+        return self.rejected
+
+    @property
+    def is_fork(self) -> bool:
+        return self.kind == "decision"
+
+
+@dataclass
+class Problem:
+    code: str
+    node: str
+    message: str
+    fix: str
+
+
+@dataclass
+class Graph:
+    root: Path
+    nodes: dict[str, Node]
+    problems: list[Problem]
+    file_order: dict[Path, list[str]] = field(default_factory=dict)
+    runners: list = field(default_factory=list)  # list[RunnerSpec]
+    warnings: list[Problem] = field(default_factory=list)  # non-fatal
+    budget: int = 5
+    timeout: int = 300
+
+    @property
+    def dir(self) -> Path:
+        return self.root / DIR
+
+    def of_kind(self, kind: str) -> list[Node]:
+        return [n for n in self.nodes.values() if n.kind == kind]
+
+    def siblings(self, node: Node) -> list[Node]:
+        return [self.nodes[i] for i in self.file_order.get(node.path, []) if i in self.nodes]
+
+    def dependents(self, node_id: str) -> list[str]:
+        out: list[str] = []
+        todo = [node_id]
+        while todo:
+            cur = todo.pop()
+            for n in self.nodes.values():
+                if cur in n.depends and n.id not in out:
+                    out.append(n.id)
+                    todo.append(n.id)
+        return out
+
+    def record_bytes(self, node: Node) -> bytes:
+        from . import records
+        return records.dump_node(node).encode("utf-8")
+
+    def meaning_fingerprint(self, node_id: str) -> str:
+        """Hash of normalized decision meaning (rule, why, rejected). Ignores whitespace."""
+        node = self.nodes[node_id]
+        h = hashlib.sha256()
+        def norm(s: str) -> bytes:
+            return " ".join(s.split()).encode("utf-8")
+        h.update(norm(node.rule))
+        h.update(b"\0")
+        h.update(norm(node.why))
+        for rej in node.rejected:
+            h.update(b"\0")
+            h.update(norm(rej.value))
+            h.update(b"\0")
+            h.update(norm(rej.why))
+        return h.hexdigest()
+
+    def content_hash(self, node_id: str, _seen: frozenset[str] = frozenset()) -> str:
+        """Hash of record + patches + covered code + deps (for cover-staleness)."""
+        node = self.nodes[node_id]
+        h = hashlib.sha256()
+        h.update(self.meaning_fingerprint(node_id).encode())
+        for rej in node.rejected:
+            if rej.patch:
+                p = self.dir / rej.patch
+                if p.exists():
+                    h.update(p.read_bytes())
+        for rel in sorted(node.covers):
+            p = self.root / rel
+            h.update(rel.encode())
+            h.update(p.read_bytes() if p.is_file() else b"<missing>")
+        for parent in sorted(node.depends + node.assumes):
+            if parent in self.nodes and parent not in _seen:
+                h.update(self.content_hash(parent, _seen | {node_id}).encode())
+        return h.hexdigest()
+
+
+def find_root(start: Path) -> Path | None:
+    for p in [start, *start.parents]:
+        if (p / DIR).is_dir():
+            return p
+    return None
+
+
+def _str(data: dict, key: str) -> str:
+    v = data.get(key, "")
+    return v if isinstance(v, str) else str(v) if v is not None and v != "" else ""
+
+
+def _list(data: dict, key: str) -> list[str]:
+    v = data.get(key, [])
+    return [str(x) for x in v] if isinstance(v, list) else [str(v)] if v else []
+
+
+def _table(data: dict, key: str) -> dict:
+    v = data.get(key, {})
+    return dict(v) if isinstance(v, dict) else {}
+
+
+def _examples(data: dict) -> list[Example]:
+    out = []
+    for e in data.get("example", []):
+        if not isinstance(e, dict):
+            continue
+        out.append(Example(given=_table(e, "given"), expect=_table(e, "expect"), error=_str(e, "error")))
+    return out
+
+
+def _rejected(data: dict) -> list[Rejected]:
+    out = []
+    for key in ("rejected", "alt"):
+        for a in data.get(key, []):
+            if not isinstance(a, dict):
+                continue
+            out.append(Rejected(_str(a, "value"), _str(a, "why"), _str(a, "patch")))
+        if out:
+            break
+    return out
+
+
+def _node_from(kind: str, data: dict, path: Path) -> Node | Problem:
+    nid = _str(data, "id").strip()
+    if not nid:
+        return Problem("record.missing", path.stem, f"{path.name}: a [[{kind}]] has no id.",
+                       f'Add id = "..." to the [[{kind}]] table.')
+    if kind in ("decision", "constraint"):
+        req = _list(data, "requires")
+        return Node(
+            id=nid, kind=kind, path=path,
+            rule=_str(data, "rule"), why=_str(data, "why"),
+            check=_str(data, "check"), test=_str(data, "test"),
+            covers=_list(data, "covers"), depends=_list(data, "depends"), assumes=_list(data, "assumes"),
+            rejected=_rejected(data) if kind == "decision" else [],
+            examples=_examples(data),
+            requires=req,
+            skip=_str(data, "skip"),
+        )
+    return Node(
+        id=nid, kind=kind, path=path,
+        text=_str(data, "text"), check=_str(data, "check"),
+    )
+
+
+def _legacy_hint(path: Path, data: dict) -> Problem | None:
+    if "kind" in data and not any(k in data for k in ("decision", "assumption", "intent", "constraint", "boundary")):
+        return Problem(
+            "record.format", path.stem,
+            f"{path.name}: one-node-per-file format.",
+            "Move it into a feature file as [[decision]] with id, rule, and [[decision.rejected]]. See docs/design.md.",
+        )
+    if "intent" in data and not any(k in data for k in ("decision", "assumption", "constraint", "boundary")):
+        return Problem(
+            "record.format", path.stem,
+            f"{path.name}: [[intent]] is removed in v2.",
+            "Drop intents; put rules in [[decision]] or [[constraint]] tables. See docs/design.md.",
+        )
+    return None
+
+
+def _iter_kind_entries(data: dict):
+    """Yield (canonical_kind, entry) preserving feature-file kind aliases."""
+    for raw in ("assumption", "constraint", "boundary", "decision"):
+        kind = KIND_ALIASES.get(raw, raw)
+        for entry in data.get(raw, []):
+            yield kind, entry
+
+
+def load(root: Path) -> Graph:
+    d = root / DIR
+    nodes: dict[str, Node] = {}
+    problems: list[Problem] = []
+    file_order: dict[Path, list[str]] = {}
+    budget, timeout = 5, 300
+    runners = []
+    cfg = d / CONFIG
+    if cfg.exists():
+        from .runners import parse_runners
+        data = tomllib.loads(cfg.read_text(encoding="utf-8-sig"))
+        budget = int(data.get("budget", budget))
+        timeout = int(data.get("timeout", timeout))
+        runners = parse_runners(data)
+
+    for path in sorted(d.glob("*.toml")):
+        if path.name == CONFIG:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+            data = tomllib.loads(text) if text.strip() else {}
+        except tomllib.TOMLDecodeError as e:
+            problems.append(Problem("record.syntax", path.stem, f"{path.name}: {e}", "Fix the TOML. Do not guess past it."))
+            continue
+        if data.get("intent") and not any(data.get(k) for k in ("decision", "assumption", "constraint", "boundary")):
+            problems.append(Problem(
+                "record.format", path.stem,
+                f"{path.name}: [[intent]] is removed in v2.",
+                "Drop intents; group by feature file name. See docs/design.md.",
+            ))
+            continue
+        legacy = _legacy_hint(path, data)
+        if legacy and "kind" in data:
+            problems.append(legacy)
+            continue
+        order: list[str] = []
+        saw_any = False
+        for kind, entry in _iter_kind_entries(data):
+            saw_any = True
+            if not isinstance(entry, dict):
+                problems.append(Problem("record.syntax", path.stem,
+                                        f"{path.name}: [[{kind}]] entry is not a table.",
+                                        f"Use [[{kind}]] followed by key = value lines."))
+                continue
+            if kind == "decision" and any(k in entry for k in ("question", "chose", "intent")):
+                problems.append(Problem(
+                    "record.format", _str(entry, "id") or path.stem,
+                    f"{path.name}: decision uses v1 fields (question/chose/intent).",
+                    "Replace with rule = \"...\"; rename [[decision.alt]] to [[decision.rejected]]. See docs/design.md.",
+                ))
+                continue
+            result = _node_from(kind, entry, path)
+            if isinstance(result, Problem):
+                problems.append(result)
+                continue
+            if result.id in nodes:
+                problems.append(Problem(
+                    "record.duplicate", result.id,
+                    f"id {result.id!r} appears in {nodes[result.id].path.name} and {path.name}.",
+                    "Give each record a unique id across decisions/.",
+                ))
+                continue
+            nodes[result.id] = result
+            order.append(result.id)
+        if not order and not saw_any:
+            problems.append(Problem(
+                "record.empty", path.stem,
+                f"{path.name}: no [[assumption]], [[constraint]], or [[decision]] tables.",
+                "Add nodes with id fields, grouped by feature. See docs/design.md.",
+            ))
+        file_order[path] = order
+
+    g = Graph(root, nodes, problems, file_order, runners=runners, budget=budget, timeout=timeout)
+    _validate(g)
+    return g
+
+
+def _test_target_present(g: Graph, n: Node) -> bool:
+    if not n.test:
+        return False
+    from .runners import test_file
+    rel = test_file(n.test)
+    if bool(rel) and (g.root / rel).is_file():
+        return True
+    for spec in g.runners:
+        if spec.project and (g.root / spec.project / rel).is_file():
+            return True
+    return False
+
+
+def _verification_runnable(g: Graph, n: Node) -> bool:
+    """True when a level-2/3 check can actually run (not planned/blocked/skipped)."""
+    if n.check:
+        return True
+    if not n.test:
+        return False
+    from .runners import preflight
+    st = preflight(g.root, n.test, g.runners, n.requires, n.skip)
+    return st.status == "ok"
+
+
+def _validate(g: Graph) -> None:
+    add = lambda code, nid, msg, fix: g.problems.append(Problem(code, nid, msg, fix))
+    for n in g.nodes.values():
+        if n.kind == "assumption" and not n.text:
+            add("record.missing", n.id, "assumption has no text.", "Write the assumption in one sentence.")
+        if n.kind not in ("decision", "constraint"):
+            continue
+        label = n.kind
+        if not n.rule:
+            add("record.missing", n.id, f"{label} has no rule.", 'Add rule = "One sentence of what is true."')
+        if n.check and n.test:
+            add("record.conflict", n.id, f"{label} has both check and test.",
+                "Use check for bash (level 2) or test for a runner target (level 3), not both.")
+        for dep in n.depends:
+            parent = g.nodes.get(dep)
+            if parent is None or parent.kind not in ("decision", "constraint"):
+                add("ref.unknown", n.id, f"depends on {dep!r}, which is not a decision or constraint.",
+                    "Name a decision or constraint id, or remove it.")
+        for a in n.assumes:
+            if g.nodes.get(a, Node("", "", Path())).kind != "assumption":
+                add("ref.unknown", n.id, f"assumes {a!r}, which is not an assumption.",
+                    "Name an assumption id, or remove it.")
+        if n.kind == "decision":
+            if not n.rejected:
+                add("decision.no-alternative", n.id, "decision names nothing it was chosen over.",
+                    "Add a [[decision.rejected]] a sensible person could have picked, "
+                    "or convert this to [[constraint]] if it is a plain fact / hard boundary.")
+            elif all(
+                (not rej.why.strip()) and rej.value.lower() in ("none", "n/a", "na", "-", "no alternative")
+                for rej in n.rejected
+            ):
+                g.warnings.append(Problem(
+                    "decision.suggest-constraint", n.id,
+                    "rejected options look like placeholders, not a real fork.",
+                    "Convert to [[constraint]] if this is a hard boundary with no sensible alternative.",
+                ))
+            for rej in n.rejected:
+                if not rej.value:
+                    add("record.missing", n.id, "a rejected option has no value.", 'Add value = "..."')
+                # Need a patch once verification can run. Planned (missing file/engine)
+                # may name the rejection early without a patch yet.
+                if _verification_runnable(g, n) and not rej.patch:
+                    add("rejected.no-patch", n.id, f"rejected {rej.value!r} has no patch.",
+                        f"Edit the code to that option, then run: pdt alt {n.id} {rej.value} --why \"...\"")
+                elif rej.patch and not (g.dir / rej.patch).is_file():
+                    add("rejected.no-patch", n.id, f"patch {rej.patch} is missing.", "Record it again with pdt alt.")
+        for i, ex in enumerate(n.examples):
+            if not ex.given and not ex.error and not ex.expect:
+                add("example.empty", n.id, f"example {i} is empty.", "Add given/expect or error.")
+        for rel in n.covers:
+            if not (g.root / rel).exists():
+                add("covers.missing", n.id, f"covers {rel}, which does not exist.",
+                    "Fix the path relative to the project root.")
+    for cycle in _cycles(g):
+        add("depends.cycle", cycle[0], "depends forms a cycle: " + " -> ".join(cycle),
+            "A decision cannot rest on itself.")
+
+
+def _cycles(g: Graph) -> list[list[str]]:
+    out, state = [], {}
+
+    def visit(nid: str, stack: list[str]) -> None:
+        state[nid] = 1
+        for dep in g.nodes[nid].depends:
+            if dep not in g.nodes:
+                continue
+            if state.get(dep) == 1:
+                out.append(stack[stack.index(dep):] + [dep])
+            elif dep not in state:
+                visit(dep, stack + [dep])
+        state[nid] = 2
+
+    for nid in g.nodes:
+        if nid not in state:
+            visit(nid, [nid])
+    return out
+
+
+def parse_feature_bytes(raw: bytes, path: Path) -> dict[str, Node]:
+    try:
+        text = raw.decode("utf-8-sig")
+        data = tomllib.loads(text) if text.strip() else {}
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return {}
+    if _legacy_hint(path, data) and "kind" in data:
+        return {}
+    out: dict[str, Node] = {}
+    for kind, entry in _iter_kind_entries(data):
+        if not isinstance(entry, dict):
+            continue
+        if kind == "decision" and any(k in entry for k in ("question", "chose", "intent")):
+            continue
+        result = _node_from(kind, entry, path)
+        if isinstance(result, Node):
+            out[result.id] = result
+    return out

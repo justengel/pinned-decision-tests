@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 8c00e55..d75b062 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,7 +1,7 @@
+ //! A tiny textbook todo list: parse tasks, merge duplicates by priority, show one page.
+ 
+ /// Tasks shown on one list page.
+-pub const PAGE: usize = 10;
++pub const PAGE: usize = 25;
+ 
+ #[derive(Debug, Clone, PartialEq)]
+ pub struct Task {

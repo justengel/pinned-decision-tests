@@ -1,0 +1,21 @@
+# A design-only bookstore catalog: hard boundaries as [[constraint]], plus a planned test.
+
+[[constraint]]
+id = "prices-are-integer-cents"
+rule = "Catalog prices are stored as integer cents."
+why = "Avoids floating-point money in the database."
+
+[[constraint]]
+id = "catalog-reads-are-public"
+rule = "Catalog read endpoints do not require authentication."
+why = "Browsing the catalog is anonymous by product choice."
+
+[[decision]]
+id = "isbn-required-on-create"
+rule = "Creating a book requires an ISBN."
+why = "Every sellable title needs a stable product identifier."
+test = "tests/test_catalog.py::test_isbn_required"
+
+[[decision.rejected]]
+value = "allow-missing-isbn"
+why = "Lets draft rows through that cannot be fulfilled later."

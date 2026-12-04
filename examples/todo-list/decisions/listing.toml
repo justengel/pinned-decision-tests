@@ -1,0 +1,44 @@
+[[assumption]]
+id = "screen-rows"
+text = "The list is read on a screen at least 16 rows tall."
+
+[[decision]]
+id = "list-shows-ten"
+rule = "A list page shows 10 tasks."
+why = "Fits a short screen with room for the header and prompt."
+check = "cargo test --quiet --test decisions page_holds_ten"
+covers = ["src/lib.rs"]
+assumes = ["screen-rows"]
+
+[[decision.rejected]]
+value = "25"
+why = "Fewer pages, but it scrolls off a short screen."
+patch = "page-size.25.patch"
+
+[[decision.example]]
+given = { rows = 30 }
+expect = { len = 10 }
+
+[[decision.example]]
+given = { rows = 5 }
+expect = { len = 5 }
+
+[[decision]]
+id = "estimate-rounds-half-up"
+rule = "A minute estimate rounds half up to whole hours."
+why = "A 30-minute task should read as one hour, not zero."
+check = "cargo test --quiet --test decisions half_hour_rounds_up"
+covers = ["src/lib.rs"]
+
+[[decision.rejected]]
+value = "truncate"
+why = "Simpler integer math, but half-hour tasks show as 0 h."
+patch = "rounding.truncate.patch"
+
+[[decision.example]]
+given = { minutes = 30 }
+expect = { hours = 1 }
+
+[[decision.example]]
+given = { minutes = 90 }
+expect = { hours = 2 }

@@ -1,0 +1,312 @@
+# Format and runner specification
+
+Pinned decision tests should replace ADRs and spec-kit prose for the choices that matter: each record is human-readable in one glance, and the runner proves the rejected options are still rejected. Drift is a failing check, not a stale document.
+
+This document is the format and runner contract that `pdt` implements.
+
+## Goals
+
+- **Very human readable.** A product person can skim a feature file and know what is true, why, and what was turned down.
+- **Runs.** Words alone are allowed; anything with a check, a test, or examples is enforced in CI.
+- **Feature files, many decisions.** Keep TOML and `[[decision]]` arrays. No one-file-per-decision.
+- **Per-decision confirm / stale / budget.** Hashing, depends, assumes, and the PR budget are per `id`, not per file.
+- **Any consumer:** any repo that wants pinned decisions. Adopting projects define their own `[runner.*]` entries; pdt ships none for a specific language or engine.
+
+## Non-goals
+
+- Replacing the project's own test framework. pdt drives it; it does not become it.
+- Auto-generating rule prose from code.
+- A hosted confirmation/merge-gate app (separate product).
+
+---
+
+## Feature file layout
+
+`decisions/<feature>.toml` holds assumptions, constraints, and decisions for one area (`listing.toml`, `codes.toml`, `catalog.toml`).
+
+```toml
+[[assumption]]
+id = "screen-rows"
+text = "The list is read on a screen at least 16 rows tall."
+
+[[constraint]]
+id = "prices-are-integer-cents"
+rule = "Catalog prices are stored as integer cents."
+why = "A hard project boundary, not a fork among equals."
+
+[[decision]]
+id = "list-shows-ten"
+rule = "A list page shows 10 tasks."
+why = "Fits a short screen with room for the header and prompt."
+check = "cargo test --quiet --test decisions page_holds_ten"
+covers = ["src/lib.rs"]
+assumes = ["screen-rows"]
+
+[[decision.rejected]]
+value = "25"
+why = "Fewer pages, but it scrolls off a short screen."
+patch = "page-size.25.patch"
+
+[[decision.example]]
+given = { rows = 30 }
+expect = { len = 10 }
+```
+
+There is **no `intent`**. Grouping is the feature file name.
+
+- **`[[decision]]`** — a real fork. Must have ≥1 `[[decision.rejected]]`.
+- **`[[constraint]]`** (alias **`[[boundary]]`**) — hard boundary, not a fork. No rejected required.
+- **`[[assumption]]`** — something decisions rest on; optional `check`.
+
+### Decision fields
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `id` | yes | Stable, descriptive id (used by commands, ledger, depends). |
+| `rule` | yes | One plain sentence of what is true. |
+| `why` | no | One line: why this rule, not a rejected option. |
+| `covers` | no | Paths (project-relative) this rule lives in. |
+| `depends` | no | Other decision ids this only makes sense after. |
+| `assumes` | no | Assumption ids this rests on. |
+| `check` | no | Bash command (verification level 2). |
+| `test` | no | `path::name` into the project's runner (level 3). |
+| `[[decision.rejected]]` | **required (≥1)** | What we decided against. |
+| `[[decision.example]]` | no | Executable examples (especially for level 3). |
+
+Not part of the format: `intent`, `question`, `chose`, `[[decision.alt]]` (use `rejected`).
+
+### Rejected options
+
+```toml
+[[decision.rejected]]
+value = "25"                          # required: the option we turned down
+why = "Scrolls off a short screen."   # optional
+patch = "page-size.25.patch"          # optional; written by `pdt alt`
+```
+
+A `[[decision]]` without `[[decision.rejected]]` is an error — use `[[constraint]]` for non-forks. A rejected value may omit `patch` while the level-3 test file is still missing (planned). Once the test file exists, or when using bash `check`, a missing patch is `rejected.no-patch`.
+
+### Examples
+
+```toml
+[[decision.example]]
+given = { line = "|1|10" }
+error = "title is required"
+
+[[decision.example]]
+given = { minutes = 30 }
+expect = { hours = 1 }
+
+[[decision.example]]
+given = { minutes = 90 }
+expect = { hours = 2 }
+```
+
+- `given` — input map (TOML table). Required unless the example is pure error-shape documentation with an empty given.
+- `expect` — output map. Values may be literals or simple comparator strings: `"> 0"`, `">= 1"`, `"< 10"`, `"<= 9"`, `"!= 0"`. Anything else is exact equality.
+- `error` — substring or message that must appear when the call fails. Do not set both a full success `expect` and `error` on the same example; `error` means the call is expected to fail.
+
+Many examples per decision are encouraged. They are the readable pin when a `test` plugin runs them as parameterized cases.
+
+### Assumption fields
+
+```toml
+[[assumption]]
+id = "screen-rows"
+text = "The list is read on a screen at least 16 rows tall."
+check = ""   # optional bash; if set, must pass
+```
+
+---
+
+## Verification levels
+
+1. **Words only** — `rule` (+ optional `why` / covers). No `check`, no `test`. Listed as unchecked / words. Useful while discussing; not a pin.
+2. **`check`** — one bash command from the project root. Universal fallback (the Rust `todo-list` example uses `cargo test` this way). Must pass on the chosen code.
+3. **`test = "..."`** — a path (optional `::` name) matched by a user-defined `[runner.*]` in `decisions/config.toml`. pdt has **no built-in language runners**.
+
+`check` and `test` must not both be set. If neither is set, the record is words-only (level 1).
+
+### PLANNED vs BLOCKED vs SKIPPED
+
+| Status | Meaning |
+| --- | --- |
+| **PLANNED** | The test file is not in the tree yet. |
+| **BLOCKED** | The file exists, but no runner matches, or a requirement is missing (bin / file / env). |
+| **SKIPPED** | Optional `skip = "platform:linux"` (etc.) matched on this host. |
+
+- `pdt check` (normal): PLANNED / BLOCKED / SKIPPED are **exit 0**.
+- `pdt check --gate`: **fails** PLANNED and BLOCKED. SKIPPED does not fail the gate for the skip itself (guessed/stale still can).
+
+A test that exists and fails is still CHECK FAILS (exit 1) even without `--gate`.
+
+### Runner config
+
+Every level-3 project declares runners explicitly:
+
+```toml
+[runner.pytest]
+match = "tests/**/*.py"            # recursive **
+command = "{bin} -m pytest {ref} -p pdt.plugins.pytest_plugin -q --tb=line"
+bin = "python3"
+bin_env = "PYTHON_BIN"             # optional: env before PATH
+
+[runner.cargo]
+match = "tests/**/*.rs"
+command = "cargo test --quiet {test_id}"
+bin = "cargo"
+
+[runner.node]
+match = "**/*.test.js"
+project = ""                       # optional working directory
+command = "{bin} {file}"
+bin = "node"
+bin_env = "NODE_BIN"
+pass_exit = 0
+# fail_pattern = "FAIL"            # optional regex on combined output
+# pass_pattern = "ok"              # optional; must match when set
+# need_files = ["package.json"]
+# need_env = ["CI"]
+```
+
+**Placeholders:** `{bin}`, `{file}`, `{test_id}`, `{ref}`, `{project}`, `{root}`, `{decision}`.
+
+**Requirements:** `bin` from `bin_env` then `PATH`; `need_files` (relative to `project`); `need_env`. Per-decision `requires` may add `path`, `env:NAME`, or `bin:name`. Missing → **BLOCKED**.
+
+**Pass/fail:** exit code equals `pass_exit` (default 0). If `fail_pattern` matches output → fail. If `pass_pattern` is set, it must match and the exit code must still be `pass_exit`.
+
+Docs-only example for an external tool (user config, not a pdt builtin):
+
+```toml
+[runner.external]
+match = "integration/**/*.spec"
+project = "integration/"
+command = "{bin} run --project {project} {file}"
+bin = "my-test-runner"
+bin_env = "MY_TEST_RUNNER_BIN"
+need_files = ["integration/config.json"]
+```
+
+---
+
+## Pin proof
+
+A rejected option is **pinned** only if, with that option in place, verification fails in a way that proves the fork:
+
+- If the rejected row has a **`patch`**: apply it on a project copy, then run the decision's `check` or `test`. The run must fail. Prefer failure of at least one **example** when examples exist under a pytest runner; a failing suite is enough for `check`.
+- If there is **no patch** and the decision is level 2/3: the record is incomplete (`alt.no-patch` / `rejected.no-patch`) until `pdt alt` records one.
+- Level 1 (words only) does not run a pin proof.
+
+**Unpinned stays an error** for level 2/3: if the patched tree still passes, pdt fails the decision.
+
+---
+
+## Invoking `test =`
+
+pdt expands the matched runner's `command` and runs it with `cwd = project` (or repo root). Environment always includes:
+
+- `PDT_ROOT` — repo root (folder that holds `decisions/`)
+- `PDT_PROJECT` — runner project directory
+- `PDT_DECISION` — decision id
+
+Optional pytest helper: `pdt.plugins.pytest_plugin` parametrizes the `pdt_example` fixture from `[[decision.example]]` when the command loads `-p pdt.plugins.pytest_plugin`. Shared helper: `pdt.examples.load_examples(root, decision_id)`.
+
+### Comparator evaluation
+
+For `expect` maps, each key's value is checked against the actual output map the test produces (or against a single returned value when the plugin convention says so). Comparator strings are only recognized when the entire value is a string matching `^(>=|<=|!=|>|<)\s*.+`.
+
+### pytest convention (when you configure a pytest runner)
+
+```python
+# tests/test_codes.py
+import pytest
+
+@pytest.mark.pdt_decision  # optional marker; PDT_DECISION is set by pdt
+def test_short_codes_are_seven(pdt_example):
+    code = code_for(pdt_example.given["url"])
+    if pdt_example.error:
+        ...
+    assert_expect({"length": len(code)}, pdt_example.expect)
+```
+
+`test = "tests/test_codes.py::test_short_codes_are_seven"` on the decision. With the sample `[runner.pytest]` above, pdt runs roughly:
+
+```bash
+PDT_ROOT=... PDT_DECISION=short-codes-are-seven python3 -m pytest tests/test_codes.py::test_short_codes_are_seven -p pdt.plugins.pytest_plugin -q
+```
+
+---
+
+## Commands (behavior changes)
+
+```
+pdt init
+pdt check [--gate] [--base REF] [--only ID ...] [--no-pins]
+pdt review [--base REF]
+pdt summary                            # all decisions/constraints + rejected
+pdt brief                              # open (guessed) decisions only — one screen
+pdt impact ID                          # docs/tests that still reference id / key terms
+pdt alt ID VALUE --why "..."           # record working-tree edit as rejected patch
+pdt confirm ID|--all --by NAME [--via AGENT] [--note "..."]
+pdt flip ID VALUE --rule "..." --why "..." --by NAME
+```
+
+- **`summary`**: compact alignment list from the TOML. Decisions with rejected; constraints; assumptions.
+- **`brief`**: guessed / reset decisions only — id, picked, rejected — so a person can confirm in seconds.
+- **`impact`**: lists docs and tests that still mention the id (also noted from `pdt check` when a record changed vs HEAD/`--base`).
+- **`alt` / `confirm` / `flip`**: decision ids only. `confirm --all` confirms every decision; `--via` records an agent that relayed the person's yes.
+- **`check`**: PLANNED/BLOCKED/SKIPPED are exit 0; `--gate` fails planned + blocked + guessed/stale + budget.
+- **`review`**: markdown of decisions for a PR; lists constraints when not `--base`.
+
+### Confirmations and fingerprints
+
+Each ledger line stores a **meaning fingerprint** (normalized rule, why, rejected values/whys; whitespace ignored) plus a content hash for covers/patches/depends. If meaning changes → **guessed** with `confirmation reset since last edit`. Cover-only or dependency drift → **STALE**.
+
+**Legacy migration:** entries without `fp: true` are **lazy-rehashed** the first time they are read — bound to the current meaning/content and rewritten into the ledger. No one-time `pdt confirm --rehash` command.
+
+### Constraints as the easy default
+
+Authoring, templates, and docs push plain facts into `[[constraint]]`. A `[[decision]]` with no real alternative is an error (`decision.no-alternative`); placeholder rejected rows (`none` / `n/a` without why) emit a warning suggesting conversion to a constraint.
+
+---
+
+## Loader validation (high level)
+
+- Unique ids across `decisions/`.
+- Decision must have `rule` and ≥1 `[[decision.rejected]]`. Constraints have `rule` and no rejected.
+- Not both `check` and `test`.
+- Level 2 (`check`) or level 3 with a present test file ⇒ each rejected needs a `patch`.
+- `depends` → decision or constraint ids; `assumes` → assumption ids.
+- Example: not both success-only and `error` conflicting shapes; comparator strings parse.
+- Legacy fields (`kind` single-node file, top-level `intent`/`question`/`chose`, `[[decision.alt]]`) → `record.format` with a migration hint to this document.
+
+---
+
+## Legacy field mapping
+
+| Legacy | Current |
+| --- | --- |
+| `[[intent]]` | delete; fold wording into feature file / PR text if still needed |
+| `question` + `chose` | one `rule` sentence that states the chosen truth |
+| `[[decision.alt]]` | `[[decision.rejected]]` (same value/why/patch) |
+| `intent = "..."` | remove |
+| `check = "..."` | keep as level 2 |
+
+---
+
+## Design rules
+
+1. **Every field is checked or not required.** Nothing advisory.
+2. **No new language, VCS, or platform.** Checks are commands; alternatives are patches; the graph is a few files in the repo.
+3. **A decision must be pinned.** If the check still passes with the alternative applied, report unpinned (error).
+4. **A decision is something the AI would have asked about.** Names, helpers, and loop style never count.
+5. **The alternative must be one a sensible person could pick.** No straw alternatives.
+6. **Budget per PR:** a few pinned decisions at most; list the rest as minor choices.
+7. **Confirmation lives outside the agent's editable ledger path** (person-owned `confirm` / merge gate).
+8. **Staleness spreads** when covers or depends change.
+9. **Words-only records are allowed, and the report says so.**
+10. **Scale ceremony to the change.** Most PRs add zero or one decision.
+11. **The AI writes; the person decides.**
+12. **Exit non-zero rather than fake success.**
+
+`examples/todo-list` is a Rust example verified with level-2 `check`. `examples/pytest-shortener` proves level 3 via a configured runner.

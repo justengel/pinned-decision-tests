@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 8c00e55..965812d 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -30,7 +30,7 @@ pub fn parse(line: &str) -> Result<Task, String> {
+ 
+ /// Convert a minute estimate to whole hours, rounding half up.
+ pub fn estimate_hours(minutes: u32) -> u32 {
+-    (minutes + 30) / 60
++    minutes / 60
+ }
+ 
+ /// Insert or replace. The same title keeps the higher-priority task.

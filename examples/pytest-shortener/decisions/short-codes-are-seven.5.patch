@@ -1,0 +1,13 @@
+diff --git a/shortener.py b/shortener.py
+index 974df1a..8eac354 100644
+--- a/shortener.py
++++ b/shortener.py
+@@ -4,7 +4,7 @@ from __future__ import annotations
+ 
+ import hashlib
+ 
+-CODE_LEN = 7
++CODE_LEN = 5
+ 
+ 
+ def code_for(url: str, length: int = CODE_LEN) -> str:

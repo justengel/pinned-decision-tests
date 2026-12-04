@@ -1,0 +1,31 @@
+[[decision]]
+id = "empty-title-is-error"
+rule = "A task with an empty title is rejected as an error."
+why = "Blank titles are not useful in a list."
+check = "cargo test --quiet --test decisions empty_title_is_an_error"
+covers = ["src/lib.rs"]
+
+[[decision.rejected]]
+value = "accept"
+why = "Never loses input, but stores a blank row."
+patch = "empty-title.accept.patch"
+
+[[decision.example]]
+given = { line = "|1|10" }
+error = "title is required"
+
+[[decision]]
+id = "duplicate-keeps-higher"
+rule = "When two tasks share a title, the higher-priority one is kept."
+why = "Priority is the signal the user already set."
+check = "cargo test --quiet --test decisions a_duplicate_keeps_higher_priority"
+covers = ["src/lib.rs"]
+
+[[decision.rejected]]
+value = "keep-first"
+why = "Earliest row wins; simple, but keeps a lower priority."
+patch = "on-dup.keep-first.patch"
+
+[[decision.example]]
+given = { first_priority = 1, second_priority = 5 }
+expect = { priority = 5 }
