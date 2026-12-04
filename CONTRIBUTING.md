@@ -18,12 +18,11 @@ python -m unittest tests.test_pdt
 python scripts/validate_skill.py
 ```
 
-Optional package build check:
+Optional install check (what `pipx install git+…` builds):
 
 ```bash
-python -m pip install build twine
+python -m pip install build
 python -m build
-python -m twine check dist/*
 ```
 
 ## Project layout

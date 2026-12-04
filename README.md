@@ -1,8 +1,7 @@
 # Pinned decision tests
 
 [![CI](https://github.com/justengel/pinned-decision-tests/actions/workflows/ci.yml/badge.svg)](https://github.com/justengel/pinned-decision-tests/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/pinned-decision-tests.svg)](https://pypi.org/project/pinned-decision-tests/)
-[![Python versions](https://img.shields.io/pypi/pyversions/pinned-decision-tests.svg)](https://pypi.org/project/pinned-decision-tests/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **Record the choices an agent would have asked about — then pin them so they can’t silently drift.**
@@ -85,10 +84,12 @@ flowchart LR
 
 Requires **Python ≥ 3.11** (stdlib only).
 
+`pdt` is a command-line tool installed straight from GitHub (it is not published to PyPI):
+
 ```bash
-pipx install pinned-decision-tests
-# or: pip install pinned-decision-tests
-# from git: pipx install "git+https://github.com/justengel/pinned-decision-tests.git"
+pipx install "git+https://github.com/justengel/pinned-decision-tests.git"
+# or: uv tool install "git+https://github.com/justengel/pinned-decision-tests.git"
+# upgrade later: pipx upgrade pinned-decision-tests
 
 cd your-project
 pdt init --with-agents --with-skill

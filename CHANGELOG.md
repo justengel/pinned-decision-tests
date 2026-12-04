@@ -7,6 +7,7 @@
 - One copy of `AGENTS.md`, the skill, and the pre-commit template: the wheel bundles them at build time (hatchling) instead of keeping duplicates under `pdt/share/`.
 - README: minimal path, local-branch-only workflow, stale patches. SECURITY: `pdt check` runs the project's commands.
 - Tests pass on Windows; CI runs a Windows job.
+- Not published to PyPI: install from GitHub with pipx or uv. Removed the PyPI release workflow and badges.
 
 ## 0.3.1
 
@@ -19,5 +20,5 @@ Initial public release.
 - Portable Agent Skill at `skills/pinned-decisions/` and agent-neutral `AGENTS.md`.
 - Optional pre-commit hook and optional Cursor hooks (`contrib/cursor-hooks/`).
 - Examples: `todo-list` (Rust + `check`), `pytest-shortener` (pytest + `test`), `design-only` (constraints + planned).
-- GitHub Actions CI (Python 3.11–3.13) and PyPI trusted-publishing release workflow.
+- GitHub Actions CI (Python 3.11–3.13).
 - MIT license.

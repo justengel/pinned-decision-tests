@@ -2,7 +2,8 @@
 
 ## Supported versions
 
-Security fixes are applied to the latest released version on PyPI / the `main` branch.
+Security fixes go to the `main` branch, which is what
+`pipx install "git+https://github.com/justengel/pinned-decision-tests.git"` installs.
 
 | Version | Supported |
 | --- | --- |
