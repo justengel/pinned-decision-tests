@@ -22,8 +22,14 @@ KINDS = ("assumption", "constraint", "decision")
 KIND_ALIASES = {"boundary": "constraint"}
 
 # Leading workaround text agents used before decided_by existed.
+# Author runs to end of line, first sentence period, or spaced em/en dash —
+# never a bare hyphen (those appear inside ids like P1-01).
 _DECIDED_BY_WHY = re.compile(
-    r"(?is)^\s*decided\s+by\s*:\s*(.+?)(?:\s*[.\u2014\-–]+\s*|\s*\n+\s*|\s*$)"
+    r"(?is)^\s*decided\s+by\s*:\s*(.+?)(?:\.\s+|\s+[\u2014\u2013]\s+|\n+|$)"
+)
+# "Visual Docs agent" / "Visual Docs agent (judgment call P1-01 …)" → agent:Visual Docs
+_AGENT_AUTHOR_FORM = re.compile(
+    r"(?is)^(?P<name>.+?)\s+agent(?:\s*\((?P<note>.*)\))?\s*$"
 )
 
 
@@ -61,6 +67,8 @@ class Node:
     skip: str = ""  # e.g. "platform:windows" → SKIPPED on that host
     decided_by: str = ""  # who chose; alias author when reading
     why_migrated: bool = False  # True when decided_by was lifted from why
+    impact: str = ""  # optional: high / medium / low (HTML review grouping)
+    tags: list[str] = field(default_factory=list)  # optional review labels
 
     @property
     def level(self) -> int:
@@ -200,16 +208,44 @@ def _author_field(data: dict) -> str:
     return (_str(data, "decided_by") or _str(data, "author")).strip()
 
 
+def normalize_decided_by(who: str) -> tuple[str, str]:
+    """Map legacy author text to canonical decided_by.
+
+    Returns (decided_by, note_to_prepend_to_why).
+    ``Visual Docs agent`` / ``Visual Docs agent (…note…)`` → ``agent:Visual Docs``.
+    Already-canonical ``agent:…`` values are kept (whitespace trimmed).
+    """
+    s = (who or "").strip().rstrip(".,;:")
+    if not s:
+        return "", ""
+    if s.lower().startswith("agent:"):
+        return "agent:" + s.split(":", 1)[1].strip(), ""
+    m = _AGENT_AUTHOR_FORM.match(s)
+    if m:
+        name = m.group("name").strip()
+        note = (m.group("note") or "").strip()
+        if name and not name.lower().startswith("agent"):
+            extra = f"({note})" if note else ""
+            return f"agent:{name}", extra
+    return s, ""
+
+
 def extract_decided_by_from_why(why: str) -> tuple[str, str, bool]:
     """Lift a leading 'Decided by: X' from why into decided_by.
+
+    Author text stops at end of line, the first sentence period, or a spaced
+    em/en dash — not at hyphens inside the line (e.g. P1-01). Agent-shaped
+    names are normalized to ``agent:NAME``.
 
     Returns (decided_by, cleaned_why, migrated).
     """
     m = _DECIDED_BY_WHY.match(why or "")
     if not m:
         return "", why or "", False
-    who = m.group(1).strip().rstrip(".,;:")
+    who, note = normalize_decided_by(m.group(1))
     rest = why[m.end():].lstrip()
+    if note:
+        rest = f"{note} {rest}".strip() if rest else note
     return who, rest, True
 
 
@@ -226,6 +262,20 @@ def is_agent_author(author: str) -> bool:
     if lower.endswith(" agent") or " agent " in lower:
         return True
     return False
+
+
+def normalize_impact(raw: str) -> str:
+    """Canonical impact label: high / medium / low, or empty if unset/unknown."""
+    s = (raw or "").strip().lower()
+    if s in ("high", "medium", "low"):
+        return s
+    if s in ("hi", "h"):
+        return "high"
+    if s in ("med", "mid", "m"):
+        return "medium"
+    if s in ("lo", "l"):
+        return "low"
+    return s  # preserve unknown custom values for display; HTML sorts them last
 
 
 def _rejected(data: dict) -> list[Rejected]:
@@ -256,6 +306,8 @@ def _node_from(kind: str, data: dict, path: Path) -> Node | Problem:
         if kind == "decision" and not decided_by:
             lifted, why, migrated = extract_decided_by_from_why(why)
             decided_by = lifted
+        impact = normalize_impact(_str(data, "impact")) if kind == "decision" else ""
+        tags = _list(data, "tags") if kind == "decision" else []
         return Node(
             id=nid, kind=kind, path=path,
             rule=_str(data, "rule"), why=why,
@@ -267,6 +319,8 @@ def _node_from(kind: str, data: dict, path: Path) -> Node | Problem:
             skip=_str(data, "skip"),
             decided_by=decided_by,
             why_migrated=migrated,
+            impact=impact,
+            tags=tags,
         )
     return Node(
         id=nid, kind=kind, path=path,
