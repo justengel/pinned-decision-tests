@@ -2,9 +2,11 @@
 
   pdt check [--gate] [--base REF] [--only ID ...] [--no-pins]
   pdt summary
-  pdt brief
+  pdt brief [--unconfirmed] [--by AUTHOR] [--agent-only]
   pdt impact ID
-  pdt review [--base REF]
+  pdt review [--base REF] [--unconfirmed] [--by AUTHOR] [--agent-only]
+             [--interactive] [--html OUT]
+  pdt migrate [--dry-run]
   pdt alt ID VALUE --why "..."
   pdt alt ID VALUE --refresh
   pdt flip ID VALUE --rule "..." --why "..." --by NAME
@@ -19,7 +21,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import ledger, records
+from . import ledger, records, review as reviewmod
 from .graph import CONFIG, DIR, Graph, Rejected, find_root, load
 from .runner import Report, apply, git, run
 
@@ -83,6 +85,10 @@ def _render_rule(g: Graph, rid: str, r, kind_label: str = "") -> list[str]:
         lines.append(f"  {'':<22} rejected: {rejected}")
         if r.review == "confirmed":
             review = f"confirmed {r.review_note}"
+        elif r.review == "agent-proposed" and r.review_note:
+            review = f"AGENT-PROPOSED: {r.review_note}"
+        elif r.review == "agent-proposed":
+            review = "AGENT-PROPOSED: needs a person"
         elif r.review == "guessed" and r.review_note:
             review = f"GUESSED: {r.review_note}"
         elif r.review == "guessed":
@@ -91,6 +97,10 @@ def _render_rule(g: Graph, rid: str, r, kind_label: str = "") -> list[str]:
             review = f"STALE: {r.review_note}"
         else:
             review = ""
+        if n.decided_by and r.review not in ("confirmed",):
+            # Author line when not already embedded in the review note above.
+            if r.review == "guessed" and not r.review_note:
+                review = (review + f" (decided_by {n.decided_by})").strip()
         if review:
             lines.append(f"  {'':<22} {review}")
     if r.check in ("fail", "planned", "blocked", "skipped") and r.check_output:
@@ -178,26 +188,36 @@ def cmd_summary(args) -> int:
 
 
 def cmd_brief(args) -> int:
-    """One plain screen of open (guessed) decisions for fast human confirm."""
+    """One plain screen of open (guessed / agent-proposed) decisions for fast confirm."""
     g = _graph(args)
-    confirmed = ledger.read(g)
-    open_ids = []
-    for n in g.of_kind("decision"):
-        c = confirmed.get(n.id)
-        if c is None or c.hash != g.meaning_fingerprint(n.id):
-            open_ids.append(n.id)
+    # Use runner status so agent-proposed is distinct from guessed.
+    rep = run(g, pins=False)
+    open_ids = reviewmod.open_decision_ids(g, rep)
+    open_ids = reviewmod.filter_decision_ids(
+        g, rep, open_ids,
+        unconfirmed=bool(getattr(args, "unconfirmed", False)),
+        by=getattr(args, "by", "") or "",
+        agent_only=bool(getattr(args, "agent_only", False)),
+    )
+    # Default brief is already unconfirmed-only; --unconfirmed is a no-op here
+    # unless combined with other filters that would otherwise include confirmed.
     if not open_ids:
-        _out("No open (guessed) decisions.")
+        _out("No open (guessed / agent-proposed) decisions.")
         return 0
-    _out("Open decisions — confirm with: pdt confirm <id> --by <you>\n")
+    _out("Open decisions — confirm with: pdt confirm <id> --by <you>\n"
+         "Or review: pdt review --interactive --by <you>\n")
+    confirmed = ledger.read(g)
     for nid in open_ids:
         n = g.nodes[nid]
+        r = rep.decisions[nid]
         picked = n.rule
         rejected = "; ".join(
             f"{a.value}" + (f" ({a.why})" if a.why else "") for a in n.rejected
         ) or "—"
-        _out(f"{nid}")
+        _out(f"{nid}  [{r.review}]")
         _out(f"  picked:   {picked}")
+        if n.decided_by:
+            _out(f"  decided_by: {n.decided_by}")
         if n.why:
             _out(f"  why:      {n.why}")
         _out(f"  rejected: {rejected}")
@@ -231,35 +251,79 @@ def cmd_review(args) -> int:
     g = _graph(args)
     rep = run(g, base=args.base)
     ids = rep.changed if args.base else list(rep.decisions)
-    order = {"stale": 0, "guessed": 1, "confirmed": 2}
+    # --by is the reviewing person when --interactive; otherwise it filters by author.
+    author_filter = "" if args.interactive else (args.by or "")
+    ids = reviewmod.filter_decision_ids(
+        g, rep, ids,
+        unconfirmed=bool(args.unconfirmed),
+        by=author_filter,
+        agent_only=bool(args.agent_only),
+    )
+    order = {"stale": 0, "agent-proposed": 1, "guessed": 2, "confirmed": 3}
     ids.sort(key=lambda i: order.get(rep.decisions[i].review, 9))
+
+    if args.html:
+        out_path = Path(args.html)
+        html = reviewmod.render_html(
+            g, rep, ids,
+            title="pdt review" + (" (PR changes)" if args.base else ""),
+        )
+        out_path.write_text(html, encoding="utf-8", newline="\n")
+        _out(f"wrote {out_path.resolve()} ({len(ids)} decision(s))")
+        return 0
+
+    if args.interactive:
+        code, log = reviewmod.interactive(g, rep, ids, by=args.by or "")
+        for line in log:
+            _out(line)
+        return code
+
     _out(f"## Decisions{' changed in this PR' if args.base else ''}\n")
     if not ids:
-        _out("No decisions changed.")
+        _out("No decisions" + (" changed." if args.base else " match."))
+    pending = ledger.read_pending(g)
     for i in ids:
         n, r = g.nodes[i], rep.decisions[i]
         _out(f"### {i}: {r.review}")
         _out(f"**{n.rule}**" + (f" {n.why}" if n.why else ""))
+        if n.decided_by:
+            _out(f"- Decided by: **{n.decided_by}**")
         for a in n.rejected:
             pin = r.pins.get(a.value, "unchecked")
             why = f": {a.why}" if a.why else ""
-            _out(f"- Rejected **{a.value}**{why} _({pin})_")
+            who = f" _(by {a.decided_by})_" if a.decided_by else ""
+            _out(f"- Rejected **{a.value}**{why} _({pin})_{who}")
         if n.examples:
             _out(f"- {len(n.examples)} example(s)")
         if n.assumes:
             _out(f"- Assumes: {', '.join(g.nodes[a].text for a in n.assumes if a in g.nodes)}")
         if n.depends:
             _out(f"- Rests on: {', '.join(n.depends)}")
+        pf = pending.get(i)
+        if pf and pf.status == "pending":
+            _out(f"- Pending flip by {pf.by}: {pf.note or '(no note)'}")
         if r.review != "confirmed":
             _out(f"\nConfirm: `pdt confirm {i} --by <you>`. "
                  f"Flip: `pdt flip {i} <value> --rule \"...\" --why \"...\" --by <you>`.")
         _out()
-    if rep.constraints and not args.base:
+    if rep.constraints and not args.base and not (args.unconfirmed or args.agent_only or args.by):
         _out("## Constraints\n")
         for i, r in rep.constraints.items():
             n = g.nodes[i]
             _out(f"- **{i}**: {n.rule}" + (f" ({r.check})" if r.check != "unchecked" else ""))
         _out()
+    return 0
+
+
+def cmd_migrate(args) -> int:
+    """Persist decided_by lifted from leading 'Decided by:' in why."""
+    g = _graph(args)
+    touched = reviewmod.migrate_authors(g, write=not args.dry_run)
+    if not touched:
+        _out("No decisions needed author migration.")
+        return 0
+    verb = "would rewrite" if args.dry_run else "rewrote"
+    _out(f"{verb} {len(touched)} decision(s): {', '.join(touched)}")
     return 0
 
 
@@ -532,16 +596,40 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("summary", help="compact one-page list of decisions and constraints")
     s.set_defaults(fn=cmd_summary)
 
-    b = sub.add_parser("brief", help="one screen of open (guessed) decisions for fast confirm")
+    b = sub.add_parser("brief", help="one screen of open (guessed / agent-proposed) decisions")
+    b.add_argument("--unconfirmed", action="store_true",
+                   help="only unconfirmed (guessed / agent-proposed / stale); default for brief")
+    b.add_argument("--by", default="", help="filter by decided_by / author substring")
+    b.add_argument("--agent-only", action="store_true",
+                   help="only agent authors / agent-proposed status")
     b.set_defaults(fn=cmd_brief)
 
     imp = sub.add_parser("impact", help="list docs/tests that still reference an id")
     imp.add_argument("id")
     imp.set_defaults(fn=cmd_impact)
 
-    r = sub.add_parser("review", help="markdown list of decisions for a pull request")
+    r = sub.add_parser("review", help="review decisions (markdown, interactive, or HTML)")
     r.add_argument("--base")
+    r.add_argument("--unconfirmed", action="store_true",
+                   help="only guessed / agent-proposed / stale")
+    r.add_argument("--by", default="",
+                   help="author filter (decided_by substring); with --interactive, "
+                        "the person reviewing (required)")
+    r.add_argument("--agent-only", action="store_true",
+                   help="only agent authors / agent-proposed status")
+    r.add_argument("--interactive", action="store_true",
+                   help="confirm / reject (pending flip note, no code change) / defer; "
+                        "needs --by <person>")
+    r.add_argument("--html", metavar="OUT",
+                   help="write a self-contained HTML review to OUT")
     r.set_defaults(fn=cmd_review)
+
+    mig = sub.add_parser(
+        "migrate",
+        help="lift leading 'Decided by:' from why into decided_by and rewrite feature files",
+    )
+    mig.add_argument("--dry-run", action="store_true", help="list what would be rewritten")
+    mig.set_defaults(fn=cmd_migrate)
 
     a = sub.add_parser("alt", help="record the working-tree edit as a rejected option, then restore")
     a.add_argument("id"); a.add_argument("value"); a.add_argument("--why", default="")

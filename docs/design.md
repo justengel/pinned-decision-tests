@@ -65,6 +65,7 @@ There is **no `intent`**. Grouping is the feature file name.
 | `id` | yes | Stable, descriptive id (used by commands, ledger, depends). |
 | `rule` | yes | One plain sentence of what is true. |
 | `why` | no | One line: why this rule, not a rejected option. |
+| `decided_by` | no (warned if missing) | Who chose: person name, or `agent:…`. Read alias: `author`. |
 | `covers` | no | Paths (project-relative) this rule lives in. |
 | `depends` | no | Other decision ids this only makes sense after. |
 | `assumes` | no | Assumption ids this rests on. |
@@ -75,6 +76,10 @@ There is **no `intent`**. Grouping is the feature file name.
 
 Not part of the format: `intent`, `question`, `chose`, `[[decision.alt]]` (use `rejected`).
 
+Missing `decided_by`/`author` emits warning `decision.no-author` on `pdt check` (exit 0 unless something else fails). Prefer `decided_by = "agent:Visual Docs"` over stuffing authorship into `why`.
+
+**Migration:** a leading `Decided by: X` in `why` is lifted into `decided_by` on load; `pdt migrate` rewrites the feature file (`--dry-run` lists ids).
+
 ### Rejected options
 
 ```toml
@@ -82,6 +87,7 @@ Not part of the format: `intent`, `question`, `chose`, `[[decision.alt]]` (use `
 value = "25"                          # required: the option we turned down
 why = "Scrolls off a short screen."   # optional
 patch = "page-size.25.patch"          # optional; written by `pdt alt`
+decided_by = "agent:Visual Docs"      # optional
 ```
 
 A `[[decision]]` without `[[decision.rejected]]` is an error — use `[[constraint]]` for non-forks. A rejected value may omit `patch` while the level-3 test file is still missing (planned). Once the test file exists, or when using bash `check`, a missing patch is `rejected.no-patch`.
@@ -242,10 +248,12 @@ PDT_ROOT=... PDT_DECISION=short-codes-are-seven python3 -m pytest tests/test_cod
 ```
 pdt init
 pdt check [--gate] [--base REF] [--only ID ...] [--no-pins]
-pdt review [--base REF]
+pdt review [--base REF] [--unconfirmed] [--by AUTHOR] [--agent-only]
+           [--interactive] [--html OUT]
 pdt summary                            # all decisions/constraints + rejected
-pdt brief                              # open (guessed) decisions only — one screen
+pdt brief [--unconfirmed] [--by AUTHOR] [--agent-only]
 pdt impact ID                          # docs/tests that still reference id / key terms
+pdt migrate [--dry-run]                # persist decided_by lifted from why
 pdt alt ID VALUE --why "..."           # record working-tree edit as rejected patch
 pdt alt ID VALUE --refresh            # re-cut a stale patch against current code (3-way); code unchanged
 pdt confirm ID|--all --by NAME [--via AGENT] [--note "..."]
@@ -253,17 +261,18 @@ pdt flip ID VALUE --rule "..." --why "..." --by NAME
 ```
 
 - **`summary`**: compact alignment list from the TOML. Decisions with rejected; constraints; assumptions.
-- **`brief`**: guessed / reset decisions only — id, picked, rejected — so a person can confirm in seconds.
+- **`brief`**: guessed / agent-proposed / reset decisions — id, picked, `decided_by`, rejected. Filters: `--agent-only`, `--by`, `--unconfirmed`.
 - **`impact`**: lists docs and tests that still mention the id (also noted from `pdt check` when a record changed vs HEAD/`--base`).
 - **`alt` / `confirm` / `flip`**: decision ids only. `confirm --all` confirms every decision; `--via` records an agent that relayed the person's yes.
-- **`check`**: PLANNED/BLOCKED/SKIPPED are exit 0; `--gate` fails planned + blocked + guessed/stale + budget.
-- **`review`**: markdown of decisions for a PR; lists constraints when not `--base`.
+- **`check`**: PLANNED/BLOCKED/SKIPPED are exit 0; missing author is a warning; `--gate` fails planned + blocked + guessed/agent-proposed/stale + budget (default budget still 5).
+- **`review`**: markdown of decisions for a PR; lists constraints when not `--base`. Same filters as brief. `--interactive --by <person>`: confirm, reject (pending flip note in `pending-flips.jsonl`, no code change), or defer. `--html out.html`: self-contained HTML with patches side by side.
+- **`migrate`**: rewrite feature files after lifting leading `Decided by:` from `why` into `decided_by`.
 
 ### Confirmations and fingerprints
 
-Each ledger line stores a **meaning fingerprint** (normalized rule, why, rejected values/whys; whitespace ignored) plus a content hash for covers/patches/depends. If meaning changes → **guessed** with `confirmation reset since last edit`. Cover-only or dependency drift → **STALE**.
+Each ledger line stores a **meaning fingerprint** (normalized rule, why, rejected values/whys; whitespace ignored) plus a content hash for covers/patches/depends. If meaning changes → **guessed** or **agent-proposed** with `confirmation reset since last edit`. Cover-only or dependency drift → **STALE**. Unconfirmed with an agent `decided_by` → **agent-proposed** (separate from guessed).
 
-**Legacy migration:** entries without `fp: true` are **lazy-rehashed** the first time they are read — bound to the current meaning/content and rewritten into the ledger. No one-time `pdt confirm --rehash` command.
+**Legacy migration:** entries without `fp: true` are **lazy-rehashed** the first time they are read — bound to the current meaning/content and rewritten into the ledger. No one-time `pdt confirm --rehash` command. Author workaround text in `why` → see `decided_by` / `pdt migrate` above.
 
 ### Constraints as the easy default
 

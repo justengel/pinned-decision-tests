@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .graph import Graph, Node
 
-RULE_KEYS = ("id", "rule", "why", "check", "test", "covers", "depends", "assumes")
+RULE_KEYS = ("id", "rule", "why", "decided_by", "check", "test", "covers", "depends", "assumes")
 ASSUMPTION_KEYS = ("id", "text", "check")
 
 
@@ -54,6 +54,8 @@ def dump_node(node: Node) -> str:
             lines.append(f"why = {_val(rej.why)}")
         if rej.patch:
             lines.append(f"patch = {_val(rej.patch)}")
+        if rej.decided_by:
+            lines.append(f"decided_by = {_val(rej.decided_by)}")
     for ex in node.examples:
         lines += ["", example_header]
         if ex.given:
