@@ -97,8 +97,14 @@ def migrate_authors(g: Graph, *, write: bool = True) -> list[str]:
     return touched
 
 
+def _say(text: str = "") -> None:
+    """Write interactive UI text safely on Windows cp1252 consoles."""
+    sys.stdout.buffer.write((text + "\n").encode("utf-8", "replace"))
+    sys.stdout.flush()
+
+
 def _prompt(line: str) -> str:
-    sys.stdout.write(line)
+    sys.stdout.buffer.write(line.encode("utf-8", "replace"))
     sys.stdout.flush()
     return sys.stdin.readline()
 
@@ -130,15 +136,14 @@ def interactive(
             _out_block.append(f"  why:      {n.why}")
         rej = "; ".join(
             f"{a.value}" + (f" ({a.why})" if a.why else "") for a in n.rejected
-        ) or "—"
+        ) or "-"
         _out_block.append(f"  rejected: {rej}")
         if pending.get(nid) and pending[nid].status == "pending":
             _out_block.append(
                 f"  pending flip: by {pending[nid].by}: {pending[nid].note or '(no note)'}"
             )
         for row in _out_block:
-            sys.stdout.write(row + "\n")
-        sys.stdout.flush()
+            _say(row)
         while True:
             ans = _prompt("[c]onfirm / [r]eject / [d]efer / [q]uit: ").strip().lower()
             if not ans:
@@ -152,20 +157,18 @@ def interactive(
             if ans in ("c", "confirm", "y", "yes"):
                 ledger.append(g, nid, by, note="review --interactive")
                 lines.append(f"confirmed {nid} by {by}")
-                sys.stdout.write(f"  → confirmed {nid}\n")
+                _say(f"  -> confirmed {nid}")
                 break
             if ans in ("r", "reject", "n", "no"):
                 note = _prompt("  reject note (why flip later): ").strip()
                 if not note:
-                    sys.stdout.write("  note required for reject; try again.\n")
+                    _say("  note required for reject; try again.")
                     continue
                 ledger.append_pending(g, nid, by, note=note)
                 lines.append(f"pending flip {nid} by {by}: {note}")
-                sys.stdout.write(
-                    f"  → recorded pending flip for {nid} (no code change)\n"
-                )
+                _say(f"  -> recorded pending flip for {nid} (no code change)")
                 break
-            sys.stdout.write("  type c, r, d, or q\n")
+            _say("  type c, r, d, or q")
     return 0, lines
 
 
