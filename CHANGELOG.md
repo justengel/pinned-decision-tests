@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.4.1
+
+Migrate author parse fix + HTML review grouping (backward-compatible TOML; budget default remains 5).
+
+- `pdt migrate` / load: leading `Decided by:` in `why` no longer truncates the author at hyphens inside the line (e.g. `P1-01`). Author text stops at end of line, the first sentence period, or a spaced em/en dash. Names like `Visual Docs agent` normalize to `agent:Visual Docs`; a trailing `(note)` moves into `why`.
+- Optional decision fields: `impact` (`high` / `medium` / `low`) and `tags` (string list). Existing files without them keep working.
+- `pdt review --html`: groups and sorts by impact; filter by impact/tag; low-impact groups get a **Confirm all in this group** control that copies `pdt confirm --impact low --by <reviewer>` (browser does not write the ledger).
+- `pdt confirm --impact <level>` confirms every decision with that impact; `pdt confirm` also accepts multiple ids. Markdown review prints impact/tags when set.
+
 ## 0.4.0
 
 Agent author / human review flow (backward-compatible TOML; budget default remains 5).

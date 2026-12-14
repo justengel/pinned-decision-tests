@@ -46,7 +46,7 @@ You don't write these by hand. The agent records the decisions and writes the te
 1. **Install once:** `pipx install "git+https://github.com/justengel/pinned-decision-tests.git"`
 2. **Set up the project:** `pdt init --with-agents --with-skill` (adds `decisions/`, `AGENTS.md`, and the agent skill).
 3. **Work as usual.** When the agent makes a choice you would have been asked about (page size, error shape, a limit), it writes a one-line rule, the option it rejected, and a test that fails if the rejected option comes back.
-4. **Review:** `pdt brief` (or `pdt review --agent-only` / `--interactive --by <you>` / `--html out.html`) lists open choices. Agents set `decided_by = "agent:…"` so proposals show as **agent-proposed**. Say yes and confirm; reject records a pending flip note without changing code; or flip when you want the other option applied.
+4. **Review:** `pdt brief` (or `pdt review --agent-only` / `--interactive --by <you>` / `--html out.html`) lists open choices. Agents set `decided_by = "agent:…"`, optional `impact` / `tags` for HTML grouping. Say yes and confirm (`pdt confirm --impact low --by <you>` for a low-impact batch); reject records a pending flip note without changing code; or flip when you want the other option applied.
 5. **Before merge:** `pdt check` proves every recorded choice is still held by a test.
 
 That is the whole loop. Everything below (statuses, runners, `--gate`, `impact`, `flip`, review filters) is there when you need it.
