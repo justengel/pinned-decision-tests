@@ -46,10 +46,10 @@ You don't write these by hand. The agent records the decisions and writes the te
 1. **Install once:** `pipx install "git+https://github.com/justengel/pinned-decision-tests.git"`
 2. **Set up the project:** `pdt init --with-agents --with-skill` (adds `decisions/`, `AGENTS.md`, and the agent skill).
 3. **Work as usual.** When the agent makes a choice you would have been asked about (page size, error shape, a limit), it writes a one-line rule, the option it rejected, and a test that fails if the rejected option comes back.
-4. **Review:** `pdt brief` lists the open choices on one screen. Say yes and the agent confirms the ones you accept; or change your mind and the agent flips the code.
+4. **Review:** `pdt brief` (or `pdt review --agent-only` / `--interactive --by <you>` / `--html out.html`) lists open choices. Agents set `decided_by = "agent:…"` so proposals show as **agent-proposed**. Say yes and confirm; reject records a pending flip note without changing code; or flip when you want the other option applied.
 5. **Before merge:** `pdt check` proves every recorded choice is still held by a test.
 
-That is the whole loop. Everything below (statuses, runners, `--gate`, `impact`, `flip`) is there when you need it.
+That is the whole loop. Everything below (statuses, runners, `--gate`, `impact`, `flip`, review filters) is there when you need it.
 
 **Keep it small.** A decision is only a fork you would have stopped to be asked about; names, helper structure, and loop style never are. Plain facts go in a one-line `[[constraint]]` with no test. `budget` in `decisions/config.toml` (5 from `pdt init`) caps how many decisions one change may add or edit; `pdt check --gate` fails past it, so the list stays short enough to read.
 

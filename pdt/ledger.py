@@ -17,7 +17,7 @@ import datetime as _dt
 import json
 from dataclasses import dataclass
 
-from .graph import LEDGER, Graph
+from .graph import LEDGER, PENDING, Graph
 
 
 @dataclass
@@ -30,6 +30,16 @@ class Confirmation:
     via: str = ""           # optional agent that relayed the person's yes
     content: str = ""       # full content_hash at confirm time (covers/deps)
     fp: bool = True         # True when hash is a meaning fingerprint
+
+
+@dataclass
+class PendingFlip:
+    """Person rejected an agent proposal; flip later — no immediate code change."""
+    id: str
+    by: str
+    at: str
+    note: str = ""
+    status: str = "pending"  # pending | done | canceled
 
 
 def _now() -> str:
@@ -99,3 +109,31 @@ def append(g: Graph, node_id: str, by: str, note: str = "", via: str = "") -> Co
     )
     _write_line(g, c)
     return c
+
+
+def read_pending(g: Graph) -> dict[str, PendingFlip]:
+    """Latest pending-flip row per decision id (status pending wins over done)."""
+    out: dict[str, PendingFlip] = {}
+    p = g.dir / PENDING
+    if not p.exists():
+        return out
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        d = json.loads(line)
+        out[d["id"]] = PendingFlip(
+            d["id"], d.get("by", ""), d.get("at", ""),
+            d.get("note", ""), d.get("status", "pending"),
+        )
+    return out
+
+
+def append_pending(g: Graph, node_id: str, by: str, note: str = "") -> PendingFlip:
+    pf = PendingFlip(node_id, by, _now(), note, status="pending")
+    payload = {
+        "id": pf.id, "by": pf.by, "at": pf.at,
+        "note": pf.note, "status": pf.status,
+    }
+    with (g.dir / PENDING).open("a", encoding="utf-8") as f:
+        f.write(json.dumps(payload) + "\n")
+    return pf

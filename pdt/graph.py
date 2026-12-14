@@ -8,6 +8,7 @@ Confirmations, staleness, depends, and the PR budget are per decision id.
 from __future__ import annotations
 
 import hashlib
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,9 +16,15 @@ from pathlib import Path
 DIR = "decisions"
 CONFIG = "config.toml"
 LEDGER = "confirmed.jsonl"
+PENDING = "pending-flips.jsonl"
 # Load order; "boundary" is accepted as an alias for constraint when reading.
 KINDS = ("assumption", "constraint", "decision")
 KIND_ALIASES = {"boundary": "constraint"}
+
+# Leading workaround text agents used before decided_by existed.
+_DECIDED_BY_WHY = re.compile(
+    r"(?is)^\s*decided\s+by\s*:\s*(.+?)(?:\s*[.\u2014\-–]+\s*|\s*\n+\s*|\s*$)"
+)
 
 
 @dataclass
@@ -25,6 +32,7 @@ class Rejected:
     value: str
     why: str = ""
     patch: str = ""  # file name inside decisions/
+    decided_by: str = ""  # optional; alias author when reading
 
 
 @dataclass
@@ -51,6 +59,8 @@ class Node:
     examples: list[Example] = field(default_factory=list)
     requires: list[str] = field(default_factory=list)  # optional per-test override
     skip: str = ""  # e.g. "platform:windows" → SKIPPED on that host
+    decided_by: str = ""  # who chose; alias author when reading
+    why_migrated: bool = False  # True when decided_by was lifted from why
 
     @property
     def level(self) -> int:
@@ -67,6 +77,11 @@ class Node:
     @property
     def is_fork(self) -> bool:
         return self.kind == "decision"
+
+    @property
+    def author(self) -> str:
+        """Canonical display author (decided_by)."""
+        return self.decided_by
 
 
 @dataclass
@@ -180,13 +195,49 @@ def _examples(data: dict) -> list[Example]:
     return out
 
 
+def _author_field(data: dict) -> str:
+    """Canonical decided_by; accept author as a read alias."""
+    return (_str(data, "decided_by") or _str(data, "author")).strip()
+
+
+def extract_decided_by_from_why(why: str) -> tuple[str, str, bool]:
+    """Lift a leading 'Decided by: X' from why into decided_by.
+
+    Returns (decided_by, cleaned_why, migrated).
+    """
+    m = _DECIDED_BY_WHY.match(why or "")
+    if not m:
+        return "", why or "", False
+    who = m.group(1).strip().rstrip(".,;:")
+    rest = why[m.end():].lstrip()
+    return who, rest, True
+
+
+def is_agent_author(author: str) -> bool:
+    """True when decided_by names an agent (agent:…, '… agent', etc.)."""
+    s = (author or "").strip()
+    if not s:
+        return False
+    lower = s.lower()
+    if lower.startswith("agent:"):
+        return True
+    if lower.startswith("agent ") or lower.startswith("agent/"):
+        return True
+    if lower.endswith(" agent") or " agent " in lower:
+        return True
+    return False
+
+
 def _rejected(data: dict) -> list[Rejected]:
     out = []
     for key in ("rejected", "alt"):
         for a in data.get(key, []):
             if not isinstance(a, dict):
                 continue
-            out.append(Rejected(_str(a, "value"), _str(a, "why"), _str(a, "patch")))
+            out.append(Rejected(
+                _str(a, "value"), _str(a, "why"), _str(a, "patch"),
+                decided_by=_author_field(a),
+            ))
         if out:
             break
     return out
@@ -199,15 +250,23 @@ def _node_from(kind: str, data: dict, path: Path) -> Node | Problem:
                        f'Add id = "..." to the [[{kind}]] table.')
     if kind in ("decision", "constraint"):
         req = _list(data, "requires")
+        why = _str(data, "why")
+        decided_by = _author_field(data)
+        migrated = False
+        if kind == "decision" and not decided_by:
+            lifted, why, migrated = extract_decided_by_from_why(why)
+            decided_by = lifted
         return Node(
             id=nid, kind=kind, path=path,
-            rule=_str(data, "rule"), why=_str(data, "why"),
+            rule=_str(data, "rule"), why=why,
             check=_str(data, "check"), test=_str(data, "test"),
             covers=_list(data, "covers"), depends=_list(data, "depends"), assumes=_list(data, "assumes"),
             rejected=_rejected(data) if kind == "decision" else [],
             examples=_examples(data),
             requires=req,
             skip=_str(data, "skip"),
+            decided_by=decided_by,
+            why_migrated=migrated,
         )
     return Node(
         id=nid, kind=kind, path=path,
@@ -363,6 +422,13 @@ def _validate(g: Graph) -> None:
                 add("ref.unknown", n.id, f"assumes {a!r}, which is not an assumption.",
                     "Name an assumption id, or remove it.")
         if n.kind == "decision":
+            if not n.decided_by.strip():
+                g.warnings.append(Problem(
+                    "decision.no-author", n.id,
+                    "decision has no decided_by / author.",
+                    'Add decided_by = "agent:…" or decided_by = "<person>" '
+                    "(alias: author). Agents: prefer agent:<name>.",
+                ))
             if not n.rejected:
                 add("decision.no-alternative", n.id, "decision names nothing it was chosen over.",
                     "Add a [[decision.rejected]] a sensible person could have picked, "

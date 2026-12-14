@@ -28,7 +28,7 @@ class DecisionResult:
     check_output: str = ""
     pins: dict[str, str] = field(default_factory=dict)  # rejected -> pinned | unpinned | no-apply | no-patch
     pin_output: dict[str, str] = field(default_factory=dict)
-    review: str = "guessed"             # confirmed | guessed | stale | n/a (constraints)
+    review: str = "guessed"             # confirmed | guessed | agent-proposed | stale | n/a
     review_note: str = ""
     example_fails: list[str] = field(default_factory=list)
 
@@ -77,7 +77,8 @@ class Report:
                 out.append(f"{r.id}: {msg}")
         for r in self.decisions.values():
             if gate and r.review != "confirmed":
-                out.append(f"{r.id}: {r.review}, needs a person to confirm or flip it")
+                label = "agent-proposed" if r.review == "agent-proposed" else r.review
+                out.append(f"{r.id}: {label}, needs a person to confirm or flip it")
         for a in self.assumptions.values():
             if a.status == "broken":
                 out.append(f"{a.id}: assumption broken")
@@ -237,12 +238,23 @@ def _verify_node(g: Graph, n, confirmed, pins: bool) -> DecisionResult:
     if n.kind != "decision":
         res.review = "n/a"
         return res
+    from .graph import is_agent_author
     c = confirmed.get(n.id)
     if c is None:
-        res.review = "guessed"
+        if is_agent_author(n.decided_by):
+            res.review = "agent-proposed"
+            res.review_note = f"by {n.decided_by}" if n.decided_by else ""
+        else:
+            res.review = "guessed"
+            if n.decided_by:
+                res.review_note = f"by {n.decided_by}"
     elif c.hash != g.meaning_fingerprint(n.id):
-        res.review = "guessed"
-        res.review_note = "confirmation reset since last edit"
+        if is_agent_author(n.decided_by):
+            res.review = "agent-proposed"
+            res.review_note = "confirmation reset since last edit"
+        else:
+            res.review = "guessed"
+            res.review_note = "confirmation reset since last edit"
     elif c.content and c.content != g.content_hash(n.id):
         moved = [d for d in n.depends if d in g.nodes
                  and (d not in confirmed

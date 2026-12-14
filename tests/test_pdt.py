@@ -634,7 +634,8 @@ class PdtTest(unittest.TestCase):
         self.assertEqual(root, (share_dir() / "AGENTS.md").read_text(encoding="utf-8"))
         for needle in (
             "[[constraint]]", "[runner.", "PLANNED", "BLOCKED", "SKIPPED",
-            "--gate", "pdt brief", "pdt impact", "pdt confirm", "--via",
+            "AGENT-PROPOSED", "decided_by", "--gate", "pdt brief", "pdt impact",
+            "pdt confirm", "pdt review", "--via",
             "confirmation reset since last edit",
         ):
             self.assertIn(needle, root, needle)
@@ -964,6 +965,178 @@ class PdtTest(unittest.TestCase):
         code, out = self.p.pdt("check", "--only", "fake-fork", "--no-pins")
         self.assertEqual(code, 0, out)
         self.assertIn("WARN decision.suggest-constraint", out)
+
+    def test_missing_author_warns_but_check_passes(self):
+        self.page_decision()
+        code, out = self.p.pdt("check", "--no-pins")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN decision.no-author", out)
+        self.assertIn("list-shows-ten", out)
+
+    def test_decided_by_and_author_alias_and_agent_proposed(self):
+        self.p.write(
+            "decisions/agents.toml",
+            "[[decision]]\n"
+            'id = "from-agent"\n'
+            'rule = "Export uses CSV."\n'
+            'why = "Matches existing reports."\n'
+            'decided_by = "agent:Visual Docs"\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "json"\n'
+            'why = "Heavier for spreadsheets."\n'
+            'decided_by = "agent:Visual Docs"\n\n'
+            "[[decision]]\n"
+            'id = "from-human"\n'
+            'rule = "Timeouts are 30s."\n'
+            'author = "Justin"\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "60s"\n'
+            'why = "Too slow to fail."\n',
+        )
+        self.p.commit()
+        g = load(self.p.root)
+        self.assertEqual(g.nodes["from-agent"].decided_by, "agent:Visual Docs")
+        self.assertEqual(g.nodes["from-human"].decided_by, "Justin")
+        self.assertEqual(g.nodes["from-agent"].rejected[0].decided_by, "agent:Visual Docs")
+        rep = run(g, pins=False)
+        self.assertEqual(rep.decisions["from-agent"].review, "agent-proposed")
+        self.assertEqual(rep.decisions["from-human"].review, "guessed")
+        code, out = self.p.pdt("check", "--only", "from-agent", "from-human", "--no-pins")
+        self.assertEqual(code, 0, out)
+        self.assertIn("AGENT-PROPOSED", out)
+        self.assertNotIn("WARN decision.no-author  from-agent", out)
+        self.assertNotIn("WARN decision.no-author  from-human", out)
+        # Gate still needs a person for agent-proposed.
+        code, out = self.p.pdt("check", "--gate", "--only", "from-agent", "--no-pins")
+        self.assertEqual(code, 1, out)
+        self.assertIn("agent-proposed", out)
+
+    def test_migrate_decided_by_from_why_prefix(self):
+        self.p.write(
+            "decisions/legacy.toml",
+            "[[decision]]\n"
+            'id = "legacy-agent"\n'
+            'rule = "Sidebar is collapsed by default."\n'
+            'why = "Decided by: Visual Docs agent. Keeps the canvas wide."\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "expanded"\n'
+            'why = "Crowds the editor."\n',
+        )
+        self.p.commit()
+        g = load(self.p.root)
+        n = g.nodes["legacy-agent"]
+        self.assertEqual(n.decided_by, "Visual Docs agent")
+        self.assertTrue(n.why_migrated)
+        self.assertEqual(n.why, "Keeps the canvas wide.")
+        rep = run(g, pins=False)
+        self.assertEqual(rep.decisions["legacy-agent"].review, "agent-proposed")
+        code, out = self.p.pdt("migrate", "--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertIn("legacy-agent", out)
+        raw = (self.p.root / "decisions/legacy.toml").read_text(encoding="utf-8")
+        self.assertIn("Decided by:", raw)  # dry-run did not rewrite
+        code, out = self.p.pdt("migrate")
+        self.assertEqual(code, 0, out)
+        raw = (self.p.root / "decisions/legacy.toml").read_text(encoding="utf-8")
+        self.assertIn('decided_by = "Visual Docs agent"', raw)
+        self.assertNotIn("Decided by:", raw)
+        self.assertIn("Keeps the canvas wide.", raw)
+
+    def test_brief_and_review_filters(self):
+        self.p.write(
+            "decisions/mix.toml",
+            "[[decision]]\n"
+            'id = "agent-one"\n'
+            'rule = "A."\n'
+            'decided_by = "agent:Visual Docs"\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "x"\n'
+            'why = "other"\n\n'
+            "[[decision]]\n"
+            'id = "human-one"\n'
+            'rule = "B."\n'
+            'decided_by = "Justin"\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "y"\n'
+            'why = "other"\n',
+        )
+        self.p.commit()
+        code, out = self.p.pdt("brief", "--agent-only")
+        self.assertEqual(code, 0, out)
+        self.assertIn("agent-one", out)
+        self.assertNotIn("human-one", out)
+        self.assertIn("agent-proposed", out)
+        code, out = self.p.pdt("brief", "--by", "Justin")
+        self.assertEqual(code, 0, out)
+        self.assertIn("human-one", out)
+        self.assertNotIn("agent-one", out)
+        code, out = self.p.pdt("review", "--agent-only", "--unconfirmed")
+        self.assertEqual(code, 0, out)
+        self.assertIn("### agent-one: agent-proposed", out)
+        self.assertNotIn("### human-one:", out)
+        code, out = self.p.pdt("review", "--by", "Justin")
+        self.assertEqual(code, 0, out)
+        self.assertIn("human-one", out)
+        self.assertIn("Decided by: **Justin**", out)
+        self.assertNotIn("### agent-one:", out)
+
+    def test_review_html_and_interactive_reject(self):
+        self.page_decision()
+        # Stamp an agent author onto the existing decision.
+        path = self.p.root / "decisions/listing.toml"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(
+            text.replace(
+                'id = "list-shows-ten"',
+                'id = "list-shows-ten"\ndecided_by = "agent:Visual Docs"',
+            ),
+            encoding="utf-8",
+            newline="\n",
+        )
+        html_path = self.p.root / "out.html"
+        code, out = self.p.pdt("review", "--agent-only", "--html", str(html_path))
+        self.assertEqual(code, 0, out)
+        self.assertTrue(html_path.is_file())
+        body = html_path.read_text(encoding="utf-8")
+        self.assertIn("list-shows-ten", body)
+        self.assertIn("agent:Visual Docs", body)
+        self.assertIn("agent-proposed", body)
+        self.assertIn("<!DOCTYPE html>", body)
+        # Interactive reject → pending flip, no code change.
+        from unittest import mock
+        import pdt.review as reviewmod
+        from pdt.graph import load as load_g
+        from pdt.runner import run as run_g
+        g = load_g(self.p.root)
+        rep = run_g(g, pins=False)
+        answers = iter(["r", "prefer twenty-five instead", "q"])
+        with mock.patch.object(reviewmod, "_prompt", side_effect=lambda _line: next(answers)):
+            code, log = reviewmod.interactive(
+                g, rep, ["list-shows-ten"], by="Justin",
+            )
+        self.assertEqual(code, 0, log)
+        self.assertTrue(any(x.startswith("pending flip list-shows-ten") for x in log))
+        pending = (self.p.root / "decisions/pending-flips.jsonl").read_text(encoding="utf-8")
+        self.assertIn("list-shows-ten", pending)
+        self.assertIn("prefer twenty-five instead", pending)
+        self.assertIn("PAGE = 10", (self.p.root / "tasks.py").read_text())
+        code, out = self.p.pdt("review", "--agent-only")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Pending flip by Justin", out)
+
+    def test_budget_gate_still_five_by_default(self):
+        from pdt.graph import load as load_g
+        # Fresh init scaffold keeps budget = 5.
+        dest = Path(self._tmp.name) / "budget-root"
+        dest.mkdir()
+        self.assertEqual(main(["--root", str(dest), "init"]), 0)
+        g = load_g(dest)
+        self.assertEqual(g.budget, 5)
 
 
 if __name__ == "__main__":

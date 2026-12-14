@@ -29,12 +29,13 @@ A **decision** is a fork you would have stopped to ask the person about. Record 
 | **PLANNED** | `test =` file is not in the tree yet |
 | **BLOCKED** | File exists, but no `[runner.*]` matches, or a required bin/file/env is missing |
 | **SKIPPED** | Optional `skip = "platform:…"` matched on this host |
-| **GUESSED** | Not confirmed (or confirmation reset after a meaning edit) |
+| **AGENT-PROPOSED** | Unconfirmed; `decided_by` names an agent (`agent:…` or `… agent`) |
+| **GUESSED** | Unconfirmed (human/unknown author, or confirmation reset after a meaning edit) |
 | **STALE** | Confirmed meaning still matches, but covers/deps changed |
 | **CONFIRMED** | Person accepted this meaning (ledger fingerprint matches) |
 
-- `pdt check` (normal): PLANNED / BLOCKED / SKIPPED are exit 0; unpinned / check fails are errors.
-- `pdt check --gate`: also fails PLANNED, BLOCKED, guessed/stale, and budget overruns. SKIPPED does not fail the gate for the skip itself.
+- `pdt check` (normal): PLANNED / BLOCKED / SKIPPED are exit 0; unpinned / check fails are errors. Missing `decided_by`/`author` is a **warning**, not a failure.
+- `pdt check --gate`: also fails PLANNED, BLOCKED, guessed/agent-proposed/stale, and budget overruns. SKIPPED does not fail the gate for the skip itself.
 - A check that cannot fail is not a pin. If `pdt check` says unpinned, fix the test, not the alternative. Exit non-zero rather than fake success.
 
 ---
@@ -61,8 +62,8 @@ Level-2 alternative: `check = "bash…"` from the project root (no runner needed
 
 ## Before editing
 
-1. `pdt brief` — open (guessed) decisions one screen: id, picked, rejected. Or `pdt summary` for everything.
-2. `pdt check` — trust confirmed / guessed / stale / planned / blocked / skipped.
+1. `pdt brief` — open (guessed / agent-proposed) decisions one screen: id, picked, rejected. Filters: `--agent-only`, `--by <author>`, `--unconfirmed`. Or `pdt summary` for everything.
+2. `pdt check` — trust confirmed / agent-proposed / guessed / stale / planned / blocked / skipped.
 3. If changing an existing id: `pdt impact <id>` (also noted from `pdt check` when a record changed vs HEAD / `--base`).
 
 ---
@@ -71,26 +72,31 @@ Level-2 alternative: `check = "bash…"` from the project root (no runner needed
 
 Record only if a sensible person might have chosen the other way, and only if it changes something a user, caller, or operator can see.
 
-1. **Boundary** → `[[constraint]]` with `id` / `rule`. **Fork** → `[[decision]]` with `id`, `rule`, optional `why` / `covers` / `depends` / `assumes`, and ≥1 `[[decision.rejected]]`.
-2. Verification: words only; or `check`; or `test` matched by a configured runner.
-3. Record rejected code with `pdt alt <id> <value> --why "…"`. Never write a patch by hand.
-4. Named rejection without a patch → `rejected.no-patch` once verification can run (not while PLANNED/BLOCKED).
-5. Keep it small: only forks the person would have been asked about. Most facts are a one-line `[[constraint]]`.
+1. **Boundary** → `[[constraint]]` with `id` / `rule`. **Fork** → `[[decision]]` with `id`, `rule`, `decided_by` (alias `author`), optional `why` / `covers` / `depends` / `assumes`, and ≥1 `[[decision.rejected]]`.
+2. Agents set `decided_by = "agent:<name>"` (e.g. `agent:Visual Docs`). That surfaces as **agent-proposed** until a person confirms. Do not put authorship only in `why`.
+3. Verification: words only; or `check`; or `test` matched by a configured runner.
+4. Record rejected code with `pdt alt <id> <value> --why "…"`. Never write a patch by hand. Optional `decided_by` on a rejected row.
+5. Named rejection without a patch → `rejected.no-patch` once verification can run (not while PLANNED/BLOCKED).
+6. Keep it small: only forks the person would have been asked about. Most facts are a one-line `[[constraint]]`. Budget default remains 5 per change (`decisions/config.toml`).
 
 ---
 
-## Confirmations (person-owned)
+## Confirmations and human review (person-owned)
 
 Ledger: `decisions/confirmed.jsonl`. Each line stores a **meaning fingerprint** (normalized rule / why / rejected; whitespace ignored) plus a content hash for covers/deps.
 
-- Meaning edit → automatically **guessed** (`confirmation reset since last edit`).
+- Meaning edit → automatically **guessed** or **agent-proposed** (`confirmation reset since last edit`).
 - Cover/dep drift alone → **STALE**.
 - Constraints are not confirmed.
+- Review queue: `pdt review --agent-only` / `--unconfirmed` / `--by <author>`; `pdt review --interactive --by <person>` (confirm / reject / defer). Reject writes `decisions/pending-flips.jsonl` (a flip request with a note — **no** immediate code change). HTML: `pdt review --html out.html`.
+- Legacy `why` lines that start with `Decided by: X`: load lifts them into `decided_by`; `pdt migrate` rewrites the feature files.
 
 ```
 pdt confirm <id> --by <person> [--via <agent>] [--note "…"]
 pdt confirm --all --by <person> [--via <agent>]
 pdt flip <id> <value> --rule "…" --why "…" --by <person>
+pdt review --interactive --by <person> [--agent-only]
+pdt migrate [--dry-run]
 ```
 
 - **Do not** invent a confirmation. **Do not** edit `confirmed.jsonl` by hand. **Do not** run `pdt flip` unless the person asked.
