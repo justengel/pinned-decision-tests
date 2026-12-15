@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.5.0
+
+Walkthrough review + plain-language explain/examples (backward-compatible TOML; budget default remains 5).
+
+- Optional decision fields: `explain` (1–2 sentence summary for the person), `examples` (review snippets: chosen/alt, before/after, text, optional `lang`), `impact` (`high` / `medium` / `low`; with `tags` from 0.4.1). Distinct from executable `[[decision.example]]`.
+- `pdt review --html`: phone layout (stacked cards, large taps, no horizontal scroll) on top of 0.4.1 impact groups/tags/confirm-all; `explain` and examples rendered prominently.
+- `pdt walk` / `pdt next`: agent walkthrough queue (high impact first). `--json` returns question, choice, alternatives, explain, examples, references, and confirm/reject/defer action strings. Filters: `--unconfirmed`, `--agent-only`, `--by`, `--impact`, `--min-impact`, `--skip-low`, `--skip`.
+- `pdt reject <id> --by <person> --note "…"`: machine-friendly pending flip (same ledger as interactive reject).
+- `pdt check` warnings (not errors): `decision.no-explain` / `decision.no-example` when an agent-authored decision lacks them.
+- Docs: `AGENTS.md` walkthrough section; skill `references/walkthrough.md`; design/format updates.
 ## 0.4.1
 
 Migrate author parse fix + HTML review grouping (backward-compatible TOML; budget default remains 5).

@@ -38,6 +38,9 @@ why = "A hard project boundary, not a fork among equals."
 id = "list-shows-ten"
 rule = "A list page shows 10 tasks."
 why = "Fits a short screen with room for the header and prompt."
+explain = "People see ten tasks per screen instead of scrolling a long list."
+impact = "high"
+examples = [{ chosen = "PAGE = 10", alt = "PAGE = 25", lang = "rust" }]
 check = "cargo test --quiet --test decisions page_holds_ten"
 covers = ["src/lib.rs"]
 assumes = ["screen-rows"]
@@ -65,6 +68,9 @@ There is **no `intent`**. Grouping is the feature file name.
 | `id` | yes | Stable, descriptive id (used by commands, ledger, depends). |
 | `rule` | yes | One plain sentence of what is true. |
 | `why` | no | One line: why this rule, not a rejected option. |
+| `explain` | no (warned if agent + missing) | 1–2 sentence plain-language summary of what changes for the person. |
+| `impact` | no | `high` / `medium` / `low` — walk + HTML sort order. |
+| `examples` | no (warned if agent + missing and no `[[decision.example]]`) | Review snippets: string, or array of `{ chosen, alt, before, after, text, lang }`. |
 | `decided_by` | no (warned if missing) | Who chose: person name, or `agent:…`. Read alias: `author`. |
 | `impact` | no | Optional review priority: `high` / `medium` / `low`. |
 | `tags` | no | Optional string labels for HTML/review filtering. |
@@ -78,7 +84,7 @@ There is **no `intent`**. Grouping is the feature file name.
 
 Not part of the format: `intent`, `question`, `chose`, `[[decision.alt]]` (use `rejected`).
 
-Missing `decided_by`/`author` emits warning `decision.no-author` on `pdt check` (exit 0 unless something else fails). Prefer `decided_by = "agent:Visual Docs"` over stuffing authorship into `why`.
+Missing `decided_by`/`author` emits warning `decision.no-author` on `pdt check` (exit 0 unless something else fails). Prefer `decided_by = "agent:Visual Docs"` over stuffing authorship into `why`. Agent authors without `explain` warn `decision.no-explain`; without review `examples` and without `[[decision.example]]` warn `decision.no-example`. `explain` / `examples` / `impact` are **not** part of the meaning fingerprint (edits do not reset confirmation).
 
 **Migration:** a leading `Decided by: X` in `why` is lifted into `decided_by` on load; `pdt migrate` rewrites the feature file (`--dry-run` lists ids). Author text stops at end of line, the first sentence period, or a spaced em/en dash — **not** at hyphens inside the line. `Visual Docs agent` (optional trailing `(note)`) becomes `agent:Visual Docs`.
 
@@ -252,6 +258,9 @@ pdt init
 pdt check [--gate] [--base REF] [--only ID ...] [--no-pins]
 pdt review [--base REF] [--unconfirmed] [--by AUTHOR] [--agent-only]
            [--interactive] [--html OUT]
+pdt walk [--unconfirmed] [--agent-only] [--by AUTHOR] [--json]
+         [--impact LEVEL] [--min-impact LEVEL] [--skip-low] [--skip ID ...]
+pdt next                               # one walk card; same filters as walk
 pdt summary                            # all decisions/constraints + rejected
 pdt brief [--unconfirmed] [--by AUTHOR] [--agent-only]
 pdt impact ID                          # docs/tests that still reference id / key terms
@@ -259,16 +268,17 @@ pdt migrate [--dry-run]                # persist decided_by lifted from why
 pdt alt ID VALUE --why "..."           # record working-tree edit as rejected patch
 pdt alt ID VALUE --refresh            # re-cut a stale patch against current code (3-way); code unchanged
 pdt confirm ID [ID ...]|--all|--impact LEVEL --by NAME [--via AGENT] [--note "..."]
+pdt reject ID --by NAME --note "..."   # pending flip note; no code change
 pdt flip ID VALUE --rule "..." --why "..." --by NAME
 ```
 
 - **`summary`**: compact alignment list from the TOML. Decisions with rejected; constraints; assumptions.
-- **`brief`**: guessed / agent-proposed / reset decisions — id, picked, `decided_by`, rejected. Filters: `--agent-only`, `--by`, `--unconfirmed`.
+- **`brief`**: guessed / agent-proposed / reset decisions — id, picked, `explain`, `decided_by`, rejected. Filters: `--agent-only`, `--by`, `--unconfirmed`.
 - **`impact`**: lists docs and tests that still mention the id (also noted from `pdt check` when a record changed vs HEAD/`--base`).
-- **`alt` / `confirm` / `flip`**: decision ids only. `confirm` accepts one or more ids; `confirm --all` confirms every decision; `confirm --impact low` confirms every decision with that impact (HTML review “confirm all in group”); `--via` records an agent that relayed the person's yes.
-- **`check`**: PLANNED/BLOCKED/SKIPPED are exit 0; missing author is a warning; `--gate` fails planned + blocked + guessed/agent-proposed/stale + budget (default budget still 5).
-- **`review`**: markdown of decisions for a PR; lists constraints when not `--base`. Same filters as brief. `--interactive --by <person>`: confirm, reject (pending flip note in `pending-flips.jsonl`, no code change), or defer. `--html out.html`: self-contained HTML grouped/sorted by `impact`, filterable by tag; low-impact groups offer a confirm-all command copy (ledger writes still go through `pdt confirm`).
-- **`migrate`**: rewrite feature files after lifting leading `Decided by:` from `why` into `decided_by` (hyphen-safe; normalizes `… agent` → `agent:…`).
+- **`alt` / `confirm` / `reject` / `flip`**: decision ids only. `confirm` accepts one or more ids; `confirm --all` confirms every decision; `confirm --impact low` confirms every decision with that impact (HTML review “confirm all in group”); `--via` records an agent that relayed the person's yes. `reject` writes a pending flip note only.
+- **`check`**: PLANNED/BLOCKED/SKIPPED are exit 0; missing author / agent explain / agent example are warnings; `--gate` fails planned + blocked + guessed/agent-proposed/stale + budget (default budget still 5).
+- **`review`**: markdown of decisions for a PR; lists constraints when not `--base`. Same filters as brief. Sorted by impact then status. `--interactive --by <person>`: confirm, reject (pending flip note in `pending-flips.jsonl`, no code change), or defer. `--html out.html`: phone-readable HTML grouped/sorted by `impact`, filterable by tag, with `explain` + examples first and low-impact confirm-all (copies `pdt confirm --impact low --by …`).
+- **`walk` / `next`**: agent walkthrough queue (high impact first). `--json` for machine-readable cards with question, choice, alternatives, explain, examples, references, and action strings.
 
 ### Confirmations and fingerprints
 
