@@ -1028,7 +1028,7 @@ class PdtTest(unittest.TestCase):
         self.p.commit()
         g = load(self.p.root)
         n = g.nodes["legacy-agent"]
-        self.assertEqual(n.decided_by, "Visual Docs agent")
+        self.assertEqual(n.decided_by, "agent:Visual Docs")
         self.assertTrue(n.why_migrated)
         self.assertEqual(n.why, "Keeps the canvas wide.")
         rep = run(g, pins=False)
@@ -1041,9 +1041,50 @@ class PdtTest(unittest.TestCase):
         code, out = self.p.pdt("migrate")
         self.assertEqual(code, 0, out)
         raw = (self.p.root / "decisions/legacy.toml").read_text(encoding="utf-8")
-        self.assertIn('decided_by = "Visual Docs agent"', raw)
+        self.assertIn('decided_by = "agent:Visual Docs"', raw)
         self.assertNotIn("Decided by:", raw)
         self.assertIn("Keeps the canvas wide.", raw)
+
+    def test_migrate_author_keeps_hyphens_inside_line(self):
+        from pdt.graph import extract_decided_by_from_why, normalize_decided_by
+
+        who, rest, ok = extract_decided_by_from_why(
+            "Decided by: Visual Docs agent (judgment call P1-01 for layout). "
+            "Keeps the canvas wide."
+        )
+        self.assertTrue(ok)
+        self.assertEqual(who, "agent:Visual Docs")
+        self.assertIn("P1-01", rest)
+        self.assertIn("Keeps the canvas wide.", rest)
+        # No sentence period: whole line is the author (hyphens must not truncate).
+        who, rest, ok = extract_decided_by_from_why(
+            "Decided by: Visual Docs agent (judgment call P1-01 for layout)"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(who, "agent:Visual Docs")
+        self.assertIn("P1-01", rest)
+        self.assertEqual(normalize_decided_by("agent:Visual Docs")[0], "agent:Visual Docs")
+        self.p.write(
+            "decisions/hyphen.toml",
+            "[[decision]]\n"
+            'id = "hyphen-author"\n'
+            'rule = "Sidebar stays collapsed."\n'
+            'why = "Decided by: Visual Docs agent (judgment call P1-01 for layout)"\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "expanded"\n'
+            'why = "Crowds the editor."\n',
+        )
+        self.p.commit()
+        code, out = self.p.pdt("migrate")
+        self.assertEqual(code, 0, out)
+        raw = (self.p.root / "decisions/hyphen.toml").read_text(encoding="utf-8")
+        self.assertIn('decided_by = "agent:Visual Docs"', raw)
+        self.assertIn("P1-01", raw)
+        self.assertNotIn("Decided by:", raw)
+        g = load(self.p.root)
+        self.assertEqual(g.nodes["hyphen-author"].decided_by, "agent:Visual Docs")
+        self.assertIn("P1-01", g.nodes["hyphen-author"].why)
 
     def test_brief_and_review_filters(self):
         self.p.write(
@@ -1128,6 +1169,82 @@ class PdtTest(unittest.TestCase):
         code, out = self.p.pdt("review", "--agent-only")
         self.assertEqual(code, 0, out)
         self.assertIn("Pending flip by Justin", out)
+
+    def test_review_html_groups_by_impact_and_confirm_impact(self):
+        self.p.write(
+            "decisions/impact.toml",
+            "[[decision]]\n"
+            'id = "high-one"\n'
+            'rule = "High stakes fork."\n'
+            'decided_by = "agent:Visual Docs"\n'
+            'impact = "high"\n'
+            'tags = ["security"]\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "alt-high"\n'
+            'why = "other"\n\n'
+            "[[decision]]\n"
+            'id = "low-one"\n'
+            'rule = "Cosmetic fork."\n'
+            'decided_by = "agent:Visual Docs"\n'
+            'impact = "low"\n'
+            'tags = ["layout", "typo"]\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "alt-low"\n'
+            'why = "other"\n\n'
+            "[[decision]]\n"
+            'id = "low-two"\n'
+            'rule = "Another cosmetic fork."\n'
+            'decided_by = "agent:Visual Docs"\n'
+            'impact = "low"\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "alt-low-2"\n'
+            'why = "other"\n',
+        )
+        self.p.commit()
+        g = load(self.p.root)
+        self.assertEqual(g.nodes["high-one"].impact, "high")
+        self.assertEqual(g.nodes["low-one"].tags, ["layout", "typo"])
+        html_path = self.p.root / "impact.html"
+        code, out = self.p.pdt("review", "--agent-only", "--html", str(html_path))
+        self.assertEqual(code, 0, out)
+        body = html_path.read_text(encoding="utf-8")
+        self.assertIn("High impact", body)
+        self.assertIn("Low impact", body)
+        self.assertIn("Confirm all low-impact in this group", body)
+        self.assertIn('data-impact="low"', body)
+        self.assertIn("pdt confirm --impact", body)
+        self.assertLess(body.index("High impact"), body.index("Low impact"))
+        self.assertIn("security", body)
+        self.assertIn('id="f-tag"', body)
+        # Markdown review surfaces impact/tags.
+        code, out = self.p.pdt("review", "--agent-only")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Impact: **high**", out)
+        self.assertIn("Tags: layout, typo", out)
+        # confirm --impact low confirms both low rows; high stays open.
+        code, out = self.p.pdt("confirm", "--impact", "low", "--by", "Justin")
+        self.assertEqual(code, 0, out)
+        self.assertIn("confirmed low-one", out)
+        self.assertIn("confirmed low-two", out)
+        code, out = self.p.pdt("brief", "--agent-only")
+        self.assertEqual(code, 0, out)
+        self.assertIn("high-one", out)
+        self.assertNotIn("low-one", out)
+        self.assertNotIn("low-two", out)
+        # Round-trip: rewrite keeps impact/tags.
+        from pdt import records
+        from pdt.graph import load as load_g
+        g2 = load_g(self.p.root)
+        records.write_feature(
+            g2.nodes["high-one"].path,
+            [g2.nodes[i] for i in g2.file_order[g2.nodes["high-one"].path]],
+        )
+        raw = (self.p.root / "decisions/impact.toml").read_text(encoding="utf-8")
+        self.assertIn('impact = "high"', raw)
+        self.assertIn("tags = ", raw)
 
     def test_budget_gate_still_five_by_default(self):
         from pdt.graph import load as load_g

@@ -66,6 +66,8 @@ There is **no `intent`**. Grouping is the feature file name.
 | `rule` | yes | One plain sentence of what is true. |
 | `why` | no | One line: why this rule, not a rejected option. |
 | `decided_by` | no (warned if missing) | Who chose: person name, or `agent:…`. Read alias: `author`. |
+| `impact` | no | Optional review priority: `high` / `medium` / `low`. |
+| `tags` | no | Optional string labels for HTML/review filtering. |
 | `covers` | no | Paths (project-relative) this rule lives in. |
 | `depends` | no | Other decision ids this only makes sense after. |
 | `assumes` | no | Assumption ids this rests on. |
@@ -78,7 +80,7 @@ Not part of the format: `intent`, `question`, `chose`, `[[decision.alt]]` (use `
 
 Missing `decided_by`/`author` emits warning `decision.no-author` on `pdt check` (exit 0 unless something else fails). Prefer `decided_by = "agent:Visual Docs"` over stuffing authorship into `why`.
 
-**Migration:** a leading `Decided by: X` in `why` is lifted into `decided_by` on load; `pdt migrate` rewrites the feature file (`--dry-run` lists ids).
+**Migration:** a leading `Decided by: X` in `why` is lifted into `decided_by` on load; `pdt migrate` rewrites the feature file (`--dry-run` lists ids). Author text stops at end of line, the first sentence period, or a spaced em/en dash — **not** at hyphens inside the line. `Visual Docs agent` (optional trailing `(note)`) becomes `agent:Visual Docs`.
 
 ### Rejected options
 
@@ -256,17 +258,17 @@ pdt impact ID                          # docs/tests that still reference id / ke
 pdt migrate [--dry-run]                # persist decided_by lifted from why
 pdt alt ID VALUE --why "..."           # record working-tree edit as rejected patch
 pdt alt ID VALUE --refresh            # re-cut a stale patch against current code (3-way); code unchanged
-pdt confirm ID|--all --by NAME [--via AGENT] [--note "..."]
+pdt confirm ID [ID ...]|--all|--impact LEVEL --by NAME [--via AGENT] [--note "..."]
 pdt flip ID VALUE --rule "..." --why "..." --by NAME
 ```
 
 - **`summary`**: compact alignment list from the TOML. Decisions with rejected; constraints; assumptions.
 - **`brief`**: guessed / agent-proposed / reset decisions — id, picked, `decided_by`, rejected. Filters: `--agent-only`, `--by`, `--unconfirmed`.
 - **`impact`**: lists docs and tests that still mention the id (also noted from `pdt check` when a record changed vs HEAD/`--base`).
-- **`alt` / `confirm` / `flip`**: decision ids only. `confirm --all` confirms every decision; `--via` records an agent that relayed the person's yes.
+- **`alt` / `confirm` / `flip`**: decision ids only. `confirm` accepts one or more ids; `confirm --all` confirms every decision; `confirm --impact low` confirms every decision with that impact (HTML review “confirm all in group”); `--via` records an agent that relayed the person's yes.
 - **`check`**: PLANNED/BLOCKED/SKIPPED are exit 0; missing author is a warning; `--gate` fails planned + blocked + guessed/agent-proposed/stale + budget (default budget still 5).
-- **`review`**: markdown of decisions for a PR; lists constraints when not `--base`. Same filters as brief. `--interactive --by <person>`: confirm, reject (pending flip note in `pending-flips.jsonl`, no code change), or defer. `--html out.html`: self-contained HTML with patches side by side.
-- **`migrate`**: rewrite feature files after lifting leading `Decided by:` from `why` into `decided_by`.
+- **`review`**: markdown of decisions for a PR; lists constraints when not `--base`. Same filters as brief. `--interactive --by <person>`: confirm, reject (pending flip note in `pending-flips.jsonl`, no code change), or defer. `--html out.html`: self-contained HTML grouped/sorted by `impact`, filterable by tag; low-impact groups offer a confirm-all command copy (ledger writes still go through `pdt confirm`).
+- **`migrate`**: rewrite feature files after lifting leading `Decided by:` from `why` into `decided_by` (hyphen-safe; normalizes `… agent` → `agent:…`).
 
 ### Confirmations and fingerprints
 

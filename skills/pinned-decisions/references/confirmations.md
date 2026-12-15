@@ -13,8 +13,9 @@ Each confirmation stores a **meaning fingerprint** (normalized rule, why, reject
 | Covers or dependency drift only | **STALE** |
 
 ```
-pdt confirm <id> --by <person> [--via <agent>] [--note "…"]
+pdt confirm <id> [<id> ...] --by <person> [--via <agent>] [--note "…"]
 pdt confirm --all --by <person> [--via <agent>]
+pdt confirm --impact low --by <person> [--via <agent>]
 pdt flip <id> <value> --rule "…" --why "…" --by <person>
 pdt brief [--agent-only] [--by AUTHOR] [--unconfirmed]
 pdt review [--agent-only] [--by AUTHOR] [--unconfirmed]
@@ -29,3 +30,4 @@ pdt migrate [--dry-run]
 - Do not run `pdt flip` unless the person asked.
 - Interactive **reject** records a pending flip note only — it does not change code.
 - Set `decided_by = "agent:…"` when an agent records a fork; do not rely on `Decided by:` in `why`.
+- Optional `impact` / `tags` on decisions help HTML review; **Confirm all** on a low-impact group copies `pdt confirm --impact low --by <you>` (you still run it in the project).

@@ -11,7 +11,10 @@ from pathlib import Path
 
 from .graph import Graph, Node
 
-RULE_KEYS = ("id", "rule", "why", "decided_by", "check", "test", "covers", "depends", "assumes")
+RULE_KEYS = (
+    "id", "rule", "why", "decided_by", "impact", "tags",
+    "check", "test", "covers", "depends", "assumes",
+)
 ASSUMPTION_KEYS = ("id", "text", "check")
 
 

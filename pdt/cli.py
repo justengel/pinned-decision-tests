@@ -259,8 +259,11 @@ def cmd_review(args) -> int:
         by=author_filter,
         agent_only=bool(args.agent_only),
     )
-    order = {"stale": 0, "agent-proposed": 1, "guessed": 2, "confirmed": 3}
-    ids.sort(key=lambda i: order.get(rep.decisions[i].review, 9))
+    status_order = {"stale": 0, "agent-proposed": 1, "guessed": 2, "confirmed": 3}
+    ids.sort(key=lambda i: (
+        reviewmod.impact_sort_key(g.nodes[i]),
+        status_order.get(rep.decisions[i].review, 9),
+    ))
 
     if args.html:
         out_path = Path(args.html)
@@ -288,6 +291,10 @@ def cmd_review(args) -> int:
         _out(f"**{n.rule}**" + (f" {n.why}" if n.why else ""))
         if n.decided_by:
             _out(f"- Decided by: **{n.decided_by}**")
+        if n.impact:
+            _out(f"- Impact: **{n.impact}**")
+        if n.tags:
+            _out(f"- Tags: {', '.join(n.tags)}")
         for a in n.rejected:
             pin = r.pins.get(a.value, "unchecked")
             why = f": {a.why}" if a.why else ""
@@ -333,28 +340,43 @@ def cmd_confirm(args) -> int:
         return 1
     via = getattr(args, "via", None) or ""
     note = args.note or ""
+    impact = (getattr(args, "impact", None) or "").strip().lower()
+    raw_ids = getattr(args, "id", None)
+    if isinstance(raw_ids, str):
+        raw_ids = [raw_ids] if raw_ids else []
+    elif not raw_ids:
+        raw_ids = []
+
     if getattr(args, "all", False):
         ids = [n.id for n in g.of_kind("decision")]
-        if not ids:
+    elif impact:
+        from .graph import normalize_impact
+        want = normalize_impact(impact)
+        ids = [
+            n.id for n in g.of_kind("decision")
+            if (n.impact or "").strip().lower() == want
+        ]
+    elif raw_ids:
+        ids = list(raw_ids)
+    else:
+        _out("Pass a decision id (or several), --impact <level>, or --all.")
+        return 2
+
+    if not ids:
+        if impact:
+            _out(f"No decisions with impact={impact!r}.")
+        else:
             _out("No decisions to confirm.")
-            return 0
-        for nid in ids:
-            c = ledger.append(g, nid, args.by, note, via=via)
-            n = g.nodes[nid]
-            extra = f" via {c.via}" if c.via else ""
-            _out(f"confirmed {nid} by {c.by}{extra}: {n.rule!r}")
         return 0
-    nid = args.id
-    if not nid:
-        _out("Pass a decision id, or --all.")
-        return 2
-    n = g.nodes.get(nid)
-    if n is None or n.kind != "decision":
-        _out(f"No decision named {nid}.")
-        return 2
-    c = ledger.append(g, n.id, args.by, note, via=via)
-    extra = f" via {c.via}" if c.via else ""
-    _out(f"confirmed {n.id} by {c.by}{extra}: {n.rule!r}")
+
+    for nid in ids:
+        n = g.nodes.get(nid)
+        if n is None or n.kind != "decision":
+            _out(f"No decision named {nid}.")
+            return 2
+        c = ledger.append(g, n.id, args.by, note, via=via)
+        extra = f" via {c.via}" if c.via else ""
+        _out(f"confirmed {n.id} by {c.by}{extra}: {n.rule!r}")
     return 0
 
 
@@ -644,8 +666,12 @@ def main(argv: list[str] | None = None) -> int:
     f.set_defaults(fn=cmd_flip)
 
     k = sub.add_parser("confirm", help="accept a decision as it stands (a person's action)")
-    k.add_argument("id", nargs="?", default=None, help="decision id (omit with --all)")
+    k.add_argument("id", nargs="*", default=[], help="decision id(s) (omit with --all / --impact)")
     k.add_argument("--all", action="store_true", help="confirm every decision")
+    k.add_argument(
+        "--impact", default="",
+        help="confirm every decision with this impact (high/medium/low); used by HTML review confirm-all",
+    )
     k.add_argument("--by", required=True)
     k.add_argument("--via", default="", help="agent that relayed the person's yes")
     k.add_argument("--note")

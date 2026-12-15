@@ -19,10 +19,10 @@ In the pinned-decision-tests repository, the same rules also live in root `AGENT
 
 1. **Orient:** `pdt brief` (open guessed / agent-proposed; filters `--agent-only` / `--by`) or `pdt summary`. Then `pdt check`. On id changes: `pdt impact <id>`.
 2. **New boundary:** `[[constraint]]` with `id` / `rule` in `decisions/<feature>.toml`.
-3. **New fork:** `[[decision]]` with `id`, `rule`, `decided_by = "agent:<name>"` (or a person), ≥1 `[[decision.rejected]]`. Verify with words, `check = "…"`, or `test = "…"` matched by a user-defined `[runner.*]` (no built-in languages/engines).
+3. **New fork:** `[[decision]]` with `id`, `rule`, `decided_by = "agent:<name>"` (or a person), ≥1 `[[decision.rejected]]`. Optional `impact` / `tags` for HTML review priority. Verify with words, `check = "…"`, or `test = "…"` matched by a user-defined `[runner.*]` (no built-in languages/engines).
 4. **Rejected code:** `pdt alt <id> <value> --why "…"`. Never write patches by hand.
    Stale patch ("no longer applies"): `pdt alt <id> <value> --refresh`; on conflict, edit the code to the rejected option and run `pdt alt <id> <value>`.
-5. **Human review:** `pdt review --agent-only` / `--interactive --by <person>` / `--html out.html`. Reject = pending flip note only.
+5. **Human review:** `pdt review --agent-only` / `--interactive --by <person>` / `--html out.html` (groups by impact; low-impact confirm-all copies `pdt confirm --impact low --by …`). Reject = pending flip note only.
 6. **Finish:** run `pdt check`; fix failures/unpinned. Do not invent confirmations.
 
 ## Statuses (short)

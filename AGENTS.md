@@ -88,14 +88,17 @@ Ledger: `decisions/confirmed.jsonl`. Each line stores a **meaning fingerprint** 
 - Meaning edit → automatically **guessed** or **agent-proposed** (`confirmation reset since last edit`).
 - Cover/dep drift alone → **STALE**.
 - Constraints are not confirmed.
-- Review queue: `pdt review --agent-only` / `--unconfirmed` / `--by <author>`; `pdt review --interactive --by <person>` (confirm / reject / defer). Reject writes `decisions/pending-flips.jsonl` (a flip request with a note — **no** immediate code change). HTML: `pdt review --html out.html`.
-- Legacy `why` lines that start with `Decided by: X`: load lifts them into `decided_by`; `pdt migrate` rewrites the feature files.
+- Review queue: `pdt review --agent-only` / `--unconfirmed` / `--by <author>`; `pdt review --interactive --by <person>` (confirm / reject / defer). Reject writes `decisions/pending-flips.jsonl` (a flip request with a note — **no** immediate code change). HTML: `pdt review --html out.html` (groups by optional `impact`, filters `tags`; low-impact confirm-all copies a `pdt confirm --impact low --by …` command).
+- Optional review fields on `[[decision]]`: `impact = "high"|"medium"|"low"`, `tags = ["…"]`. Budget gate default remains 5.
+- Legacy `why` lines that start with `Decided by: X`: load lifts them into `decided_by` (stops at end of line / first period / spaced em-dash — not hyphens); `… agent` → `agent:…`; `pdt migrate` rewrites the feature files.
 
 ```
-pdt confirm <id> --by <person> [--via <agent>] [--note "…"]
+pdt confirm <id> [<id> ...] --by <person> [--via <agent>] [--note "…"]
 pdt confirm --all --by <person> [--via <agent>]
+pdt confirm --impact low --by <person> [--via <agent>]
 pdt flip <id> <value> --rule "…" --why "…" --by <person>
 pdt review --interactive --by <person> [--agent-only]
+pdt review --html out.html
 pdt migrate [--dry-run]
 ```
 
