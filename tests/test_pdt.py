@@ -637,6 +637,7 @@ class PdtTest(unittest.TestCase):
             "AGENT-PROPOSED", "decided_by", "--gate", "pdt brief", "pdt impact",
             "pdt confirm", "pdt review", "--via",
             "confirmation reset since last edit",
+            "pdt walk", "pdt next", "explain",
         ):
             self.assertIn(needle, root, needle)
         self.assertTrue((ROOT / "templates" / "pre-commit-pdt-check").is_file())
@@ -1254,6 +1255,139 @@ class PdtTest(unittest.TestCase):
         self.assertEqual(main(["--root", str(dest), "init"]), 0)
         g = load_g(dest)
         self.assertEqual(g.budget, 5)
+
+    def test_explain_examples_impact_load_dump_and_warnings(self):
+        self.p.write(
+            "decisions/review.toml",
+            "[[decision]]\n"
+            'id = "with-explain"\n'
+            'rule = "Export uses CSV."\n'
+            'explain = "Spreadsheets open the file without a converter."\n'
+            'impact = "high"\n'
+            'decided_by = "agent:Visual Docs"\n'
+            'examples = [{ chosen = "fmt = csv", alt = "fmt = json", lang = "py" }]\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "json"\n'
+            'why = "Heavier for sheets."\n\n'
+            "[[decision]]\n"
+            'id = "bare-agent"\n'
+            'rule = "Timeouts are 30s."\n'
+            'decided_by = "agent:Visual Docs"\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "60s"\n'
+            'why = "Slow fail."\n',
+        )
+        self.p.commit()
+        g = load(self.p.root)
+        n = g.nodes["with-explain"]
+        self.assertEqual(n.explain, "Spreadsheets open the file without a converter.")
+        self.assertEqual(n.impact, "high")
+        self.assertEqual(len(n.samples), 1)
+        self.assertEqual(n.samples[0].chosen, "fmt = csv")
+        self.assertEqual(n.samples[0].alt, "fmt = json")
+        self.assertEqual(n.samples[0].lang, "py")
+        codes = {w.code for w in g.warnings if w.node == "bare-agent"}
+        self.assertIn("decision.no-explain", codes)
+        self.assertIn("decision.no-example", codes)
+        codes_ok = {w.code for w in g.warnings if w.node == "with-explain"}
+        self.assertNotIn("decision.no-explain", codes_ok)
+        self.assertNotIn("decision.no-example", codes_ok)
+        # Round-trip dump keeps explain/examples/impact.
+        from pdt import records
+        text = records.dump_node(n)
+        self.assertIn("explain =", text)
+        self.assertIn("impact =", text)
+        self.assertIn("examples =", text)
+        code, out = self.p.pdt("check", "--only", "bare-agent", "--no-pins")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN decision.no-explain", out)
+        self.assertIn("WARN decision.no-example", out)
+
+    def test_walk_next_json_orders_by_impact_and_reject(self):
+        self.p.write(
+            "decisions/walk.toml",
+            "[[decision]]\n"
+            'id = "low-one"\n'
+            'rule = "Low."\n'
+            'explain = "Minor."\n'
+            'impact = "low"\n'
+            'decided_by = "agent:Visual Docs"\n'
+            'examples = ["a vs b"]\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "x"\n'
+            'why = "other"\n\n'
+            "[[decision]]\n"
+            'id = "high-one"\n'
+            'rule = "High."\n'
+            'explain = "Visible to users."\n'
+            'impact = "high"\n'
+            'decided_by = "agent:Visual Docs"\n'
+            'examples = [{ before = "old", after = "new" }]\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "y"\n'
+            'why = "other"\n',
+        )
+        self.p.commit()
+        code, out = self.p.pdt("walk", "--unconfirmed", "--json")
+        self.assertEqual(code, 0, out)
+        data = json.loads(out)
+        self.assertEqual(data["total"], 2)
+        self.assertEqual(data["queue"][0]["id"], "high-one")
+        self.assertEqual(data["queue"][1]["id"], "low-one")
+        self.assertIn("explain", data["queue"][0])
+        self.assertTrue(data["queue"][0]["examples"])
+        code, out = self.p.pdt("next", "--json", "--skip-low")
+        self.assertEqual(code, 0, out)
+        one = json.loads(out)
+        self.assertFalse(one["done"])
+        self.assertEqual(one["decision"]["id"], "high-one")
+        self.assertIn("question", one["decision"])
+        self.assertIn("alternatives", one["decision"])
+        code, out = self.p.pdt("next", "--json", "--skip", "high-one", "low-one")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(json.loads(out)["done"])
+        code, out = self.p.pdt(
+            "reject", "high-one", "--by", "Justin", "--note", "prefer the other",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("pending flip high-one", out)
+        pending = (self.p.root / "decisions/pending-flips.jsonl").read_text(encoding="utf-8")
+        self.assertIn("prefer the other", pending)
+
+    def test_html_review_shows_explain_examples_phone_css(self):
+        self.p.write(
+            "decisions/phone.toml",
+            "[[decision]]\n"
+            'id = "phone-one"\n'
+            'rule = "Nav is bottom tabs."\n'
+            'explain = "Thumbs reach the main nav on a phone."\n'
+            'impact = "medium"\n'
+            'decided_by = "agent:Visual Docs"\n'
+            'examples = [{ chosen = "tabs", alt = "sidebar", lang = "css" }]\n'
+            'covers = ["tasks.py"]\n\n'
+            "[[decision.rejected]]\n"
+            'value = "sidebar"\n'
+            'why = "Hard to reach."\n',
+        )
+        self.p.commit()
+        html_path = self.p.root / "phone.html"
+        code, out = self.p.pdt("review", "--agent-only", "--html", str(html_path))
+        self.assertEqual(code, 0, out)
+        body = html_path.read_text(encoding="utf-8")
+        self.assertIn("Thumbs reach the main nav", body)
+        self.assertIn("class=\"explain\"", body)
+        self.assertIn("class=\"examples\"", body)
+        self.assertIn("chosen", body.lower())
+        self.assertIn("max-width: 40rem", body)
+        self.assertIn("overflow-x: hidden", body)
+        self.assertIn("--tap:", body)
+        self.assertIn("impact-group", body)  # 0.4.1 grouping kept
+        self.assertIn("Medium impact", body)
+        self.assertNotIn("rej-grid", body)  # old wide grid removed
 
 
 if __name__ == "__main__":

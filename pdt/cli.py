@@ -6,11 +6,15 @@
   pdt impact ID
   pdt review [--base REF] [--unconfirmed] [--by AUTHOR] [--agent-only]
              [--interactive] [--html OUT]
+  pdt walk [--unconfirmed] [--agent-only] [--by AUTHOR] [--json]
+           [--impact LEVEL] [--min-impact LEVEL] [--skip-low] [--skip ID ...]
+  pdt next  (same filters; one decision at a time)
   pdt migrate [--dry-run]
   pdt alt ID VALUE --why "..."
   pdt alt ID VALUE --refresh
   pdt flip ID VALUE --rule "..." --why "..." --by NAME
   pdt confirm ID|--all --by NAME [--via AGENT] [--note "..."]
+  pdt reject ID --by NAME --note "..."
   pdt init
 """
 
@@ -21,7 +25,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import ledger, records, review as reviewmod
+from . import ledger, records, review as reviewmod, walk as walkmod
 from .graph import CONFIG, DIR, Graph, Rejected, find_root, load
 from .runner import Report, apply, git, run
 
@@ -214,13 +218,18 @@ def cmd_brief(args) -> int:
         rejected = "; ".join(
             f"{a.value}" + (f" ({a.why})" if a.why else "") for a in n.rejected
         ) or "—"
-        _out(f"{nid}  [{r.review}]")
+        impact = f"  impact={n.impact}" if n.impact else ""
+        _out(f"{nid}  [{r.review}]{impact}")
         _out(f"  picked:   {picked}")
+        if n.explain:
+            _out(f"  explain:  {n.explain}")
         if n.decided_by:
             _out(f"  decided_by: {n.decided_by}")
         if n.why:
             _out(f"  why:      {n.why}")
         _out(f"  rejected: {rejected}")
+        for s in n.samples:
+            _out(f"  example:  {reviewmod._sample_line(s)}")
         c = confirmed.get(nid)
         if c is not None and c.hash != g.meaning_fingerprint(nid):
             _out("  note:     confirmation reset since last edit")
@@ -259,11 +268,7 @@ def cmd_review(args) -> int:
         by=author_filter,
         agent_only=bool(args.agent_only),
     )
-    status_order = {"stale": 0, "agent-proposed": 1, "guessed": 2, "confirmed": 3}
-    ids.sort(key=lambda i: (
-        reviewmod.impact_sort_key(g.nodes[i]),
-        status_order.get(rep.decisions[i].review, 9),
-    ))
+    ids = reviewmod.sort_for_review(g, rep, ids)
 
     if args.html:
         out_path = Path(args.html)
@@ -287,7 +292,10 @@ def cmd_review(args) -> int:
     pending = ledger.read_pending(g)
     for i in ids:
         n, r = g.nodes[i], rep.decisions[i]
-        _out(f"### {i}: {r.review}")
+        impact = f" · impact {n.impact}" if n.impact else ""
+        _out(f"### {i}: {r.review}{impact}")
+        if n.explain:
+            _out(f"_{n.explain}_\n")
         _out(f"**{n.rule}**" + (f" {n.why}" if n.why else ""))
         if n.decided_by:
             _out(f"- Decided by: **{n.decided_by}**")
@@ -300,8 +308,10 @@ def cmd_review(args) -> int:
             why = f": {a.why}" if a.why else ""
             who = f" _(by {a.decided_by})_" if a.decided_by else ""
             _out(f"- Rejected **{a.value}**{why} _({pin})_{who}")
+        for s in n.samples:
+            _out(f"- Example: `{reviewmod._sample_line(s)}`")
         if n.examples:
-            _out(f"- {len(n.examples)} example(s)")
+            _out(f"- {len(n.examples)} executable example(s)")
         if n.assumes:
             _out(f"- Assumes: {', '.join(g.nodes[a].text for a in n.assumes if a in g.nodes)}")
         if n.depends:
@@ -311,6 +321,7 @@ def cmd_review(args) -> int:
             _out(f"- Pending flip by {pf.by}: {pf.note or '(no note)'}")
         if r.review != "confirmed":
             _out(f"\nConfirm: `pdt confirm {i} --by <you>`. "
+                 f"Reject note: `pdt reject {i} --by <you> --note \"…\"`. "
                  f"Flip: `pdt flip {i} <value> --rule \"...\" --why \"...\" --by <you>`.")
         _out()
     if rep.constraints and not args.base and not (args.unconfirmed or args.agent_only or args.by):
@@ -319,6 +330,95 @@ def cmd_review(args) -> int:
             n = g.nodes[i]
             _out(f"- **{i}**: {n.rule}" + (f" ({r.check})" if r.check != "unchecked" else ""))
         _out()
+    return 0
+
+
+def _add_walk_filters(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--unconfirmed", action="store_true",
+                   help="only guessed / agent-proposed / stale (default for walk/next)")
+    p.add_argument("--all", action="store_true",
+                   help="include confirmed decisions too")
+    p.add_argument("--by", default="", help="filter by decided_by / author substring")
+    p.add_argument("--agent-only", action="store_true",
+                   help="only agent authors / agent-proposed status")
+    p.add_argument("--impact", default="", metavar="LEVEL",
+                   help="only this impact: high | medium | low")
+    p.add_argument("--min-impact", default="", metavar="LEVEL",
+                   help="omit lower than this (e.g. medium keeps high+medium)")
+    p.add_argument("--skip-low", action="store_true",
+                   help="omit impact=low (same as --min-impact medium)")
+    p.add_argument("--skip", nargs="*", default=[], metavar="ID",
+                   help="decision ids to defer / skip this pass")
+    p.add_argument("--json", action="store_true", help="machine-readable JSON")
+
+
+def cmd_walk(args) -> int:
+    """Ordered review queue for agents (high impact first)."""
+    g = _graph(args)
+    rep = run(g, pins=False)
+    # Default: unconfirmed queue. --all reviews every decision.
+    unconfirmed = not bool(getattr(args, "all", False))
+    if getattr(args, "unconfirmed", False):
+        unconfirmed = True
+    ids = walkmod.walk_queue(
+        g, rep,
+        unconfirmed=unconfirmed,
+        by=args.by or "",
+        agent_only=bool(args.agent_only),
+        impact=args.impact or "",
+        min_impact=args.min_impact or "",
+        skip_low=bool(args.skip_low),
+        skip=list(args.skip or []),
+    )
+    payload = walkmod.queue_payload(g, rep, ids, one=False)
+    if args.json:
+        sys.stdout.buffer.write(walkmod.to_json(payload).encode("utf-8"))
+        return 0
+    for line in walkmod.render_text_card(payload):
+        _out(line)
+    return 0
+
+
+def cmd_next(args) -> int:
+    """Hand the agent one decision (high impact first)."""
+    g = _graph(args)
+    rep = run(g, pins=False)
+    unconfirmed = not bool(getattr(args, "all", False))
+    if getattr(args, "unconfirmed", False):
+        unconfirmed = True
+    ids = walkmod.walk_queue(
+        g, rep,
+        unconfirmed=unconfirmed,
+        by=args.by or "",
+        agent_only=bool(args.agent_only),
+        impact=args.impact or "",
+        min_impact=args.min_impact or "",
+        skip_low=bool(args.skip_low),
+        skip=list(args.skip or []),
+    )
+    payload = walkmod.queue_payload(g, rep, ids, one=True)
+    if args.json:
+        sys.stdout.buffer.write(walkmod.to_json(payload).encode("utf-8"))
+        return 0
+    for line in walkmod.render_text_card(payload):
+        _out(line)
+    return 0
+
+
+def cmd_reject(args) -> int:
+    """Record a pending flip note (no code change) — machine-friendly reject."""
+    g = _graph(args)
+    nid = args.id
+    n = g.nodes.get(nid)
+    if n is None or n.kind != "decision":
+        _out(f"No decision named {nid}.")
+        return 2
+    note = (args.note or "").strip()
+    if not note:
+        _out("--note is required (why flip later).")
+        return 2
+    ledger.append_pending(g, nid, args.by, note=note)
+    _out(f"pending flip {nid} by {args.by}: {note}")
     return 0
 
 
@@ -676,6 +776,29 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--via", default="", help="agent that relayed the person's yes")
     k.add_argument("--note")
     k.set_defaults(fn=cmd_confirm)
+
+    rej = sub.add_parser(
+        "reject",
+        help="record a pending flip note without changing code (person-owned)",
+    )
+    rej.add_argument("id", help="decision id")
+    rej.add_argument("--by", required=True, help="person recording the reject")
+    rej.add_argument("--note", required=True, help="why flip later")
+    rej.set_defaults(fn=cmd_reject)
+
+    w = sub.add_parser(
+        "walk",
+        help="agent walkthrough queue: unconfirmed decisions, high impact first",
+    )
+    _add_walk_filters(w)
+    w.set_defaults(fn=cmd_walk)
+
+    nxt = sub.add_parser(
+        "next",
+        help="one walkthrough decision at a time (same filters as walk)",
+    )
+    _add_walk_filters(nxt)
+    nxt.set_defaults(fn=cmd_next)
 
     i = sub.add_parser("init", help="create decisions/ (+ optional AGENTS.md / skill / pre-commit)")
     i.add_argument("--force", action="store_true", help="overwrite existing scaffold files")

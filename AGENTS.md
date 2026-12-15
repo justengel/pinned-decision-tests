@@ -34,8 +34,8 @@ A **decision** is a fork you would have stopped to ask the person about. Record 
 | **STALE** | Confirmed meaning still matches, but covers/deps changed |
 | **CONFIRMED** | Person accepted this meaning (ledger fingerprint matches) |
 
-- `pdt check` (normal): PLANNED / BLOCKED / SKIPPED are exit 0; unpinned / check fails are errors. Missing `decided_by`/`author` is a **warning**, not a failure.
-- `pdt check --gate`: also fails PLANNED, BLOCKED, guessed/agent-proposed/stale, and budget overruns. SKIPPED does not fail the gate for the skip itself.
+- `pdt check` (normal): PLANNED / BLOCKED / SKIPPED are exit 0; unpinned / check fails are errors. Missing `decided_by`/`author` is a **warning**, not a failure. Agent-authored decisions missing `explain` or a review/executable example warn (`decision.no-explain` / `decision.no-example`) — still exit 0.
+- `pdt check --gate`: also fails PLANNED, BLOCKED, guessed/agent-proposed/stale, and budget overruns. SKIPPED does not fail the gate for the skip itself. Explain/example gaps stay warnings.
 - A check that cannot fail is not a pin. If `pdt check` says unpinned, fix the test, not the alternative. Exit non-zero rather than fake success.
 
 ---
@@ -74,10 +74,14 @@ Record only if a sensible person might have chosen the other way, and only if it
 
 1. **Boundary** → `[[constraint]]` with `id` / `rule`. **Fork** → `[[decision]]` with `id`, `rule`, `decided_by` (alias `author`), optional `why` / `covers` / `depends` / `assumes`, and ≥1 `[[decision.rejected]]`.
 2. Agents set `decided_by = "agent:<name>"` (e.g. `agent:Visual Docs`). That surfaces as **agent-proposed** until a person confirms. Do not put authorship only in `why`.
-3. Verification: words only; or `check`; or `test` matched by a configured runner.
-4. Record rejected code with `pdt alt <id> <value> --why "…"`. Never write a patch by hand. Optional `decided_by` on a rejected row.
-5. Named rejection without a patch → `rejected.no-patch` once verification can run (not while PLANNED/BLOCKED).
-6. Keep it small: only forks the person would have been asked about. Most facts are a one-line `[[constraint]]`. Budget default remains 5 per change (`decisions/config.toml`).
+3. For every agent-proposed fork, also set:
+   - `explain = "…"` — 1–2 sentences of what changes for the person (shown first in HTML / walk).
+   - `examples = [{ chosen = "…", alt = "…", lang = "…" }]` (or `before`/`after` / a string) — short snippets for phone review. Distinct from executable `[[decision.example]]` given/expect rows (those also satisfy the example lint).
+   - Optional `impact = "high"|"medium"|"low"` so walk/HTML sort high first; batch or skip low with `--skip-low` / `--impact low`.
+4. Verification: words only; or `check`; or `test` matched by a configured runner.
+5. Record rejected code with `pdt alt <id> <value> --why "…"`. Never write a patch by hand. Optional `decided_by` on a rejected row.
+6. Named rejection without a patch → `rejected.no-patch` once verification can run (not while PLANNED/BLOCKED).
+7. Keep it small: only forks the person would have been asked about. Most facts are a one-line `[[constraint]]`. Budget default remains **5** per change (`decisions/config.toml`).
 
 ---
 
@@ -88,22 +92,41 @@ Ledger: `decisions/confirmed.jsonl`. Each line stores a **meaning fingerprint** 
 - Meaning edit → automatically **guessed** or **agent-proposed** (`confirmation reset since last edit`).
 - Cover/dep drift alone → **STALE**.
 - Constraints are not confirmed.
-- Review queue: `pdt review --agent-only` / `--unconfirmed` / `--by <author>`; `pdt review --interactive --by <person>` (confirm / reject / defer). Reject writes `decisions/pending-flips.jsonl` (a flip request with a note — **no** immediate code change). HTML: `pdt review --html out.html` (groups by optional `impact`, filters `tags`; low-impact confirm-all copies a `pdt confirm --impact low --by …` command).
-- Optional review fields on `[[decision]]`: `impact = "high"|"medium"|"low"`, `tags = ["…"]`. Budget gate default remains 5.
+- Review queue: `pdt review --agent-only` / `--unconfirmed` / `--by <author>`; `pdt review --interactive --by <person>` (confirm / reject / defer). Reject writes `decisions/pending-flips.jsonl` (a flip request with a note — **no** immediate code change). HTML: `pdt review --html out.html` (phone layout + groups by optional `impact`, filters `tags`; low-impact confirm-all copies a `pdt confirm --impact low --by …` command; `explain` + examples first).
+- Optional review fields on `[[decision]]`: `explain`, `examples` (review snippets), `impact = "high"|"medium"|"low"`, `tags = ["…"]`. Budget gate default remains 5.
 - Legacy `why` lines that start with `Decided by: X`: load lifts them into `decided_by` (stops at end of line / first period / spaced em-dash — not hyphens); `… agent` → `agent:…`; `pdt migrate` rewrites the feature files.
 
 ```
 pdt confirm <id> [<id> ...] --by <person> [--via <agent>] [--note "…"]
 pdt confirm --all --by <person> [--via <agent>]
+pdt reject <id> --by <person> --note "…"
 pdt confirm --impact low --by <person> [--via <agent>]
 pdt flip <id> <value> --rule "…" --why "…" --by <person>
 pdt review --interactive --by <person> [--agent-only]
 pdt review --html out.html
+pdt walk --unconfirmed --json
+pdt next --json
 pdt migrate [--dry-run]
 ```
 
 - **Do not** invent a confirmation. **Do not** edit `confirmed.jsonl` by hand. **Do not** run `pdt flip` unless the person asked.
 - An agent may run `pdt confirm` **only** after the person explicitly said yes, and **must** pass `--via <agent-id>` (person is `--by`; agent is `--via`). Confirm without `--via` is for the person running the CLI themselves.
+
+---
+
+## Agent walkthrough review
+
+When many agent-proposed decisions need a person (phone or chat), walk one at a time:
+
+1. `pdt walk --unconfirmed --json` — full queue sorted **high → medium → low → unset**. Filters: `--agent-only`, `--by`, `--impact`, `--min-impact`, `--skip-low`, `--skip <id>…`.
+2. `pdt next --json` — same filters; returns **one** decision with `question`, `choice`, `alternatives`, `explain`, `examples`, `references`, and confirm/reject/defer action strings.
+3. In chat: explain conversationally, show the example, ask the person. Record only their answer:
+   - yes → `pdt confirm <id> --by <person> --via <agent>`
+   - no → `pdt reject <id> --by <person> --note "…"` (pending flip only)
+   - later → defer (`pdt next --skip <id> …`)
+4. Batch low-impact: `pdt walk --impact low --json`, then confirm the ids the person accepts in one go. Person-owned confirm/reject stays with the human.
+
+Skill detail: [skills/pinned-decisions/references/walkthrough.md](skills/pinned-decisions/references/walkthrough.md).
 
 ---
 
