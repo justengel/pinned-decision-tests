@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 
 from . import ledger, records
-from .graph import Graph, Node, is_agent_author
-from .runner import DecisionResult, Report
+from .graph import Graph, Node, Sample, is_agent_author
+from .runner import Report
 
 UNCONFIRMED = frozenset({"guessed", "agent-proposed", "stale"})
 
@@ -96,6 +96,17 @@ def impact_sort_key(n: Node) -> tuple[int, str, str]:
     return (rank, imp, n.id)
 
 
+def sort_for_review(g: Graph, rep: Report, ids: list[str]) -> list[str]:
+    """Impact high→low, then review urgency (stale / agent-proposed / guessed)."""
+    status_order = {"stale": 0, "agent-proposed": 1, "guessed": 2, "confirmed": 3}
+
+    def key(nid: str) -> tuple:
+        n = g.nodes[nid]
+        return (*impact_sort_key(n), status_order.get(review_status(rep, nid), 9))
+
+    return sorted(ids, key=key)
+
+
 def migrate_authors(g: Graph, *, write: bool = True) -> list[str]:
     """Rewrite feature files that still carry 'Decided by:' in why.
 
@@ -147,9 +158,11 @@ def interactive(
         n = g.nodes[nid]
         r = rep.decisions[nid]
         _out_block = [
-            f"\n=== {nid}  [{r.review}] ===",
+            f"\n=== {nid}  [{r.review}]  impact={n.impact or 'unset'} ===",
             f"  rule:     {n.rule}",
         ]
+        if n.explain:
+            _out_block.append(f"  explain:  {n.explain}")
         if n.decided_by:
             _out_block.append(f"  decided_by: {n.decided_by}")
         if n.impact:
@@ -162,6 +175,8 @@ def interactive(
             f"{a.value}" + (f" ({a.why})" if a.why else "") for a in n.rejected
         ) or "-"
         _out_block.append(f"  rejected: {rej}")
+        for s in n.samples:
+            _out_block.append(f"  example:  {_sample_line(s)}")
         if pending.get(nid) and pending[nid].status == "pending":
             _out_block.append(
                 f"  pending flip: by {pending[nid].by}: {pending[nid].note or '(no note)'}"
@@ -196,8 +211,49 @@ def interactive(
     return 0, lines
 
 
+def _sample_line(s: Sample) -> str:
+    if s.text:
+        return s.text + (f" [{s.lang}]" if s.lang else "")
+    bits = []
+    if s.chosen:
+        bits.append(f"chosen: {s.chosen}")
+    if s.alt:
+        bits.append(f"alt: {s.alt}")
+    if s.before:
+        bits.append(f"before: {s.before}")
+    if s.after:
+        bits.append(f"after: {s.after}")
+    body = " | ".join(bits) if bits else "(empty)"
+    return body + (f" [{s.lang}]" if s.lang else "")
+
+
+def _sample_html(s: Sample) -> str:
+    lang = f'<span class="lang">{_esc(s.lang)}</span>' if s.lang else ""
+    if s.text and not (s.before or s.after or s.chosen or s.alt):
+        return f'<div class="sample">{lang}<pre class="snip">{_esc(s.text)}</pre></div>'
+    parts = []
+    if s.text:
+        parts.append(f'<p class="sample-text">{_esc(s.text)}</p>')
+    if s.chosen or s.alt:
+        parts.append(
+            '<div class="pair">'
+            f'<div><div class="lbl">Chosen</div><pre class="snip">{_esc(s.chosen)}</pre></div>'
+            f'<div><div class="lbl">Alternative</div><pre class="snip">{_esc(s.alt)}</pre></div>'
+            "</div>"
+        )
+    if s.before or s.after:
+        parts.append(
+            '<div class="pair">'
+            f'<div><div class="lbl">Before</div><pre class="snip">{_esc(s.before)}</pre></div>'
+            f'<div><div class="lbl">After</div><pre class="snip">{_esc(s.after)}</pre></div>'
+            "</div>"
+        )
+    return f'<div class="sample">{lang}{"".join(parts)}</div>'
+
+
 def _esc(s: str) -> str:
     return html.escape(s or "", quote=True)
+
 
 
 def _patch_text(g: Graph, name: str) -> str:
@@ -221,7 +277,7 @@ def render_html(
     *,
     title: str = "pdt review",
 ) -> str:
-    """Self-contained HTML: grouped by impact, tags, confirm-all for low impact."""
+    """Self-contained phone-readable HTML: impact groups, tags, explain/examples, confirm-all."""
     pending = ledger.read_pending(g)
     # Preserve caller order within each impact bucket.
     buckets: dict[str, list[str]] = {}
@@ -297,6 +353,33 @@ def render_html(
                 )
                 tags_html = f'<div class="tags">{chips}</div>'
             impact_disp = n.impact or "unset"
+            explain_html = (
+                f'<p class="explain">{_esc(n.explain)}</p>' if n.explain.strip() else ""
+            )
+            samples_html = ""
+            if n.samples:
+                samples_html = (
+                    '<section class="examples"><h3>Examples</h3>'
+                    + "".join(_sample_html(s) for s in n.samples)
+                    + "</section>"
+                )
+            elif n.examples:
+                rows = []
+                for ex in n.examples:
+                    bits = []
+                    if ex.given:
+                        bits.append(f"given {_esc(str(ex.given))}")
+                    if ex.expect:
+                        bits.append(f"expect {_esc(str(ex.expect))}")
+                    if ex.error:
+                        bits.append(f"error {_esc(ex.error)}")
+                    rows.append(
+                        f'<div class="sample"><pre class="snip">{" · ".join(bits)}</pre></div>'
+                    )
+                samples_html = (
+                    '<section class="examples"><h3>Examples</h3>'
+                    + "".join(rows) + "</section>"
+                )
             cards.append(
                 f'<article class="card" data-status="{_esc(status)}" '
                 f'data-author="{_esc(n.decided_by)}" '
@@ -306,12 +389,15 @@ def render_html(
                 f'<span class="badge" style="background:{badge}">{_esc(status)}</span>'
                 f'<span class="impact-pill">{_esc(impact_disp)}</span>'
                 f'</header>'
+                f"{explain_html}"
                 f'<p class="rule">{_esc(n.rule)}</p>'
                 f'<div class="meta">decided_by: {_esc(n.decided_by) or "(none)"}</div>'
                 f"{tags_html}"
                 f'<div class="why"><strong>why</strong> {_esc(n.why) or "—"}</div>'
+                f"{samples_html}"
                 f"{pend_html}"
-                f'<div class="rej-grid">{"".join(rej_blocks) or "<p>No rejected options.</p>"}</div>'
+                f'<div class="rej-list"><h3>Rejected</h3>'
+                f'{"".join(rej_blocks) or "<p>No rejected options.</p>"}</div>'
                 f"</article>"
             )
         sections.append(
@@ -337,80 +423,132 @@ def render_html(
 <style>
 :root {{
   --bg: #f6f4ef; --ink: #1b1b1b; --muted: #5c5c5c; --card: #fff;
-  --line: #ddd6c8; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --line: #ddd6c8; --accent: #0b6e4f;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+  --tap: 2.75rem;
 }}
 * {{ box-sizing: border-box; }}
+html {{ -webkit-text-size-adjust: 100%; }}
 body {{
-  margin: 0; padding: 1.5rem; background: linear-gradient(160deg, #efeae0, #f7f5f1 40%, #e8eef2);
-  color: var(--ink); font: 16px/1.45 var(--sans);
+  margin: 0 auto; padding: 1rem; max-width: 40rem;
+  background: linear-gradient(160deg, #efeae0, #f7f5f1 40%, #e8eef2);
+  color: var(--ink); font: 17px/1.5 var(--sans);
+  overflow-x: hidden;
 }}
-h1 {{ font-size: 1.6rem; margin: 0 0 .25rem; }}
-.sub {{ color: var(--muted); margin-bottom: 1.25rem; }}
-.filters {{ margin-bottom: 1rem; display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; }}
-.filters label {{ font-size: .9rem; color: var(--muted); }}
+h1 {{ font-size: 1.45rem; margin: 0 0 .25rem; line-height: 1.25; }}
+.sub {{ color: var(--muted); margin-bottom: 1rem; font-size: .95rem; }}
+.filters {{
+  margin-bottom: 1rem; display: flex; flex-direction: column; gap: .5rem;
+}}
+.filters label {{
+  display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
+  min-height: var(--tap); padding: .35rem .6rem;
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+  font-size: 1rem; color: var(--ink);
+}}
+.filters input[type="checkbox"] {{ width: 1.25rem; height: 1.25rem; flex-shrink: 0; }}
 .filters input[type="search"], .filters input[type="text"], .filters select {{
-  font: inherit; padding: .2rem .4rem; border: 1px solid var(--line); border-radius: 4px;
+  flex: 1; min-width: 0; min-height: 2.25rem; font-size: 1rem;
+  padding: .4rem .55rem; border: 1px solid var(--line); border-radius: 6px;
 }}
 .toolbar {{
-  display: flex; gap: .75rem; flex-wrap: wrap; align-items: center;
-  margin-bottom: 1.25rem; padding: .75rem 1rem; background: var(--card);
-  border: 1px solid var(--line); border-radius: 6px;
+  display: flex; flex-direction: column; gap: .5rem;
+  margin-bottom: 1rem; padding: .75rem; background: var(--card);
+  border: 1px solid var(--line); border-radius: 10px;
 }}
+.toolbar label {{ display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; min-height: var(--tap); }}
 .toolbar code, .cmd-box code {{ font-family: var(--mono); font-size: .85rem; }}
 .cmd-box {{
-  width: 100%; margin-top: .5rem; padding: .5rem .65rem; background: #1e1e1e; color: #e8e8e8;
-  border-radius: 4px; font-family: var(--mono); font-size: .85rem; word-break: break-all;
-  display: none;
+  width: 100%; margin-top: .25rem; padding: .65rem .7rem; background: #1e1e1e; color: #e8e8e8;
+  border-radius: 8px; font-family: var(--mono); font-size: .85rem;
+  overflow-wrap: anywhere; word-break: break-word; display: none;
 }}
 .cmd-box.visible {{ display: block; }}
-.impact-group {{ margin-bottom: 1.75rem; }}
-.group-head {{ display: flex; align-items: baseline; gap: .75rem; margin-bottom: .5rem; }}
-.group-head h2 {{ font-size: 1.2rem; margin: 0; }}
+.impact-group {{ margin-bottom: 1.5rem; }}
+.group-head {{ display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; margin-bottom: .5rem; }}
+.group-head h2 {{ font-size: 1.15rem; margin: 0; }}
 .group-head .count {{ color: var(--muted); font-size: .9rem; }}
 .group-actions {{
-  display: flex; flex-wrap: wrap; gap: .5rem; align-items: center;
+  display: flex; flex-direction: column; gap: .45rem;
   margin-bottom: .75rem;
 }}
 .group-actions .hint {{ color: var(--muted); font-size: .85rem; }}
 button.confirm-group, button#copy-cmd {{
-  font: inherit; cursor: pointer; padding: .35rem .7rem;
-  border: 1px solid #0077b6; background: #0077b6; color: #fff; border-radius: 4px;
+  font: inherit; cursor: pointer; min-height: var(--tap);
+  padding: .55rem .85rem; border: 1px solid #0077b6; background: #0077b6;
+  color: #fff; border-radius: 8px; width: 100%;
 }}
 button.confirm-group:hover, button#copy-cmd:hover {{ filter: brightness(1.08); }}
 .card {{
-  background: var(--card); border: 1px solid var(--line); border-radius: 6px;
-  padding: 1rem 1.1rem; margin-bottom: 1rem;
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  padding: 1rem; margin-bottom: 1rem; overflow: hidden;
 }}
-.card header {{ display: flex; align-items: center; gap: .75rem; margin-bottom: .35rem; flex-wrap: wrap; }}
-.card h2 {{ font-size: 1.1rem; margin: 0; font-family: var(--mono); }}
-.badge {{ color: #fff; font-size: .75rem; padding: .15rem .5rem; border-radius: 4px; }}
+.card header {{ display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: .5rem; }}
+.card h2 {{
+  font-size: 1.05rem; margin: 0; font-family: var(--mono);
+  word-break: break-word; flex: 1 1 100%;
+}}
+.badge {{ color: #fff; font-size: .8rem; padding: .35rem .65rem; border-radius: 6px; }}
 .impact-pill {{
-  font-size: .75rem; padding: .15rem .5rem; border-radius: 4px;
-  background: #e9ecef; color: #333; border: 1px solid var(--line);
+  font-size: .8rem; padding: .35rem .65rem; border-radius: 6px;
+  background: #495057; color: #fff;
 }}
 .tags {{ margin: .35rem 0; display: flex; flex-wrap: wrap; gap: .35rem; }}
 .tag {{
-  font-size: .75rem; padding: .1rem .45rem; border-radius: 3px;
+  font-size: .8rem; padding: .25rem .5rem; border-radius: 6px;
   background: #edf2f7; color: #2d3748; border: 1px solid #cbd5e0;
 }}
-.rule {{ font-size: 1.05rem; margin: .4rem 0; }}
-.meta, .why {{ color: var(--muted); font-size: .92rem; margin: .25rem 0; }}
-.pending {{ background: #fff3cd; border: 1px solid #e6d089; padding: .4rem .6rem; margin: .5rem 0; }}
-.rej-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: .75rem; margin-top: .75rem; }}
-.rej {{ border: 1px solid var(--line); border-radius: 4px; padding: .5rem; background: #faf9f6; }}
-.rej-head {{ margin-bottom: .35rem; }}
-pre.patch {{
-  margin: 0; padding: .5rem; overflow: auto; max-height: 22rem;
-  background: #1e1e1e; color: #e8e8e8; font: 12px/1.35 var(--mono); border-radius: 3px;
-  white-space: pre-wrap;
+.explain {{
+  font-size: 1.12rem; line-height: 1.45; margin: .5rem 0 .75rem;
+  padding: .65rem .75rem; background: #eef6f1; border-left: 4px solid var(--accent);
+  border-radius: 0 8px 8px 0; word-wrap: break-word;
 }}
+.rule {{ font-size: 1.05rem; margin: .4rem 0; word-wrap: break-word; }}
+.meta, .why {{ color: var(--muted); font-size: .95rem; margin: .3rem 0; word-wrap: break-word; }}
+.pending {{
+  background: #fff3cd; border: 1px solid #e6d089; padding: .65rem .75rem;
+  margin: .6rem 0; border-radius: 8px; word-wrap: break-word;
+}}
+.examples, .rej-list {{ margin-top: .85rem; }}
+.examples h3, .rej-list h3 {{
+  font-size: .85rem; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--muted); margin: 0 0 .45rem;
+}}
+.sample {{ margin-bottom: .65rem; }}
+.sample .lang {{
+  display: inline-block; font-size: .75rem; color: var(--muted);
+  margin-bottom: .25rem; font-family: var(--mono);
+}}
+.pair {{ display: flex; flex-direction: column; gap: .5rem; }}
+.lbl {{ font-size: .75rem; color: var(--muted); margin-bottom: .2rem; }}
+pre.snip, pre.patch {{
+  margin: 0; padding: .65rem .7rem; max-width: 100%;
+  overflow-x: hidden; overflow-wrap: anywhere; word-break: break-word;
+  white-space: pre-wrap; border-radius: 8px;
+  font: 13px/1.4 var(--mono);
+}}
+pre.snip {{ background: #f0eeea; color: var(--ink); border: 1px solid var(--line); }}
+pre.patch {{ background: #1e1e1e; color: #e8e8e8; max-height: 16rem; overflow-y: auto; }}
+.rej {{
+  border: 1px solid var(--line); border-radius: 8px; padding: .65rem;
+  background: #faf9f6; margin-bottom: .55rem;
+}}
+.rej-head {{ margin-bottom: .35rem; word-wrap: break-word; }}
 .card[hidden], .impact-group[hidden] {{ display: none; }}
+@media (min-width: 640px) {{
+  .pair {{ flex-direction: row; }}
+  .pair > div {{ flex: 1; min-width: 0; }}
+  .filters {{ flex-direction: row; flex-wrap: wrap; align-items: stretch; }}
+  .filters label {{ flex: 1 1 auto; }}
+  .group-actions {{ flex-direction: row; align-items: center; }}
+  button.confirm-group, button#copy-cmd {{ width: auto; }}
+}}
 </style>
 </head>
 <body>
 <h1>{_esc(title)}</h1>
-<p class="sub">{len(ids)} decision(s) · grouped by impact · filter with the controls (client-side)</p>
+<p class="sub">{len(ids)} decision(s) · grouped by impact · phone layout · filter below</p>
 <div class="toolbar">
   <label>Reviewer <input type="text" id="f-by-person" placeholder="your name (for confirm cmd)"/></label>
   <button type="button" id="copy-cmd" hidden>Copy last confirm command</button>

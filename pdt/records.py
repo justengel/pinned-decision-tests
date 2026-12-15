@@ -9,10 +9,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .graph import Graph, Node
+from .graph import Graph, Node, Sample
 
 RULE_KEYS = (
-    "id", "rule", "why", "decided_by", "impact", "tags",
+    "id", "rule", "why", "explain", "decided_by", "impact", "tags",
     "check", "test", "covers", "depends", "assumes",
 )
 ASSUMPTION_KEYS = ("id", "text", "check")
@@ -35,6 +35,24 @@ def _val(v) -> str:
     return json.dumps(v, ensure_ascii=False)
 
 
+def _dump_sample(s: Sample) -> str:
+    """Inline TOML table for one review snippet."""
+    parts = []
+    if s.text:
+        parts.append(f"text = {_val(s.text)}")
+    if s.before:
+        parts.append(f"before = {_val(s.before)}")
+    if s.after:
+        parts.append(f"after = {_val(s.after)}")
+    if s.chosen:
+        parts.append(f"chosen = {_val(s.chosen)}")
+    if s.alt:
+        parts.append(f"alt = {_val(s.alt)}")
+    if s.lang:
+        parts.append(f"lang = {_val(s.lang)}")
+    return "{ " + ", ".join(parts) + " }"
+
+
 def dump_node(node: Node) -> str:
     if node.kind == "assumption":
         lines = ["[[assumption]]"]
@@ -51,6 +69,8 @@ def dump_node(node: Node) -> str:
         v = getattr(node, key)
         if key == "id" or v:
             lines.append(f"{key} = {_val(v)}")
+    if node.kind == "decision" and node.samples:
+        lines.append("examples = [" + ", ".join(_dump_sample(s) for s in node.samples) + "]")
     for rej in node.rejected:
         lines += ["", "[[decision.rejected]]", f"value = {_val(rej.value)}"]
         if rej.why:

@@ -43,9 +43,27 @@ class Rejected:
 
 @dataclass
 class Example:
+    """Executable pin example ([[decision.example]] with given/expect/error)."""
     given: dict
     expect: dict = field(default_factory=dict)
     error: str = ""
+
+
+@dataclass
+class Sample:
+    """Human-facing review snippet from TOML ``examples`` (not an executable pin)."""
+    text: str = ""
+    before: str = ""
+    after: str = ""
+    chosen: str = ""
+    alt: str = ""
+    lang: str = ""
+
+    def nonempty(self) -> bool:
+        return bool(
+            self.text.strip() or self.before.strip() or self.after.strip()
+            or self.chosen.strip() or self.alt.strip()
+        )
 
 
 @dataclass
@@ -56,18 +74,20 @@ class Node:
     text: str = ""              # assumption wording
     rule: str = ""              # decision/constraint: one sentence of what is true
     why: str = ""
+    explain: str = ""           # 1–2 sentence plain-language summary for review
     check: str = ""             # level 2: shell command from project root
     test: str = ""              # level 3: runner-agnostic test target
     covers: list[str] = field(default_factory=list)
     depends: list[str] = field(default_factory=list)
     assumes: list[str] = field(default_factory=list)
     rejected: list[Rejected] = field(default_factory=list)
-    examples: list[Example] = field(default_factory=list)
+    examples: list[Example] = field(default_factory=list)  # [[decision.example]]
+    samples: list[Sample] = field(default_factory=list)  # TOML examples = […]
     requires: list[str] = field(default_factory=list)  # optional per-test override
     skip: str = ""  # e.g. "platform:windows" → SKIPPED on that host
     decided_by: str = ""  # who chose; alias author when reading
     why_migrated: bool = False  # True when decided_by was lifted from why
-    impact: str = ""  # optional: high / medium / low (HTML review grouping)
+    impact: str = ""  # optional: high / medium / low (walk + HTML sort)
     tags: list[str] = field(default_factory=list)  # optional review labels
 
     @property
@@ -90,6 +110,10 @@ class Node:
     def author(self) -> str:
         """Canonical display author (decided_by)."""
         return self.decided_by
+
+    def has_review_example(self) -> bool:
+        """True when a human-facing or executable example exists for review."""
+        return any(s.nonempty() for s in self.samples) or bool(self.examples)
 
 
 @dataclass
@@ -195,11 +219,59 @@ def _table(data: dict, key: str) -> dict:
 
 
 def _examples(data: dict) -> list[Example]:
+    """Executable ``[[decision.example]]`` rows (array of tables only)."""
+    raw = data.get("example", [])
+    if not isinstance(raw, list):
+        return []
     out = []
-    for e in data.get("example", []):
+    for e in raw:
         if not isinstance(e, dict):
             continue
         out.append(Example(given=_table(e, "given"), expect=_table(e, "expect"), error=_str(e, "error")))
+    return out
+
+
+def _sample_from(item) -> Sample | None:
+    if isinstance(item, str):
+        s = Sample(text=item.strip())
+        return s if s.nonempty() else None
+    if not isinstance(item, dict):
+        return None
+    s = Sample(
+        text=_str(item, "text"),
+        before=_str(item, "before"),
+        after=_str(item, "after"),
+        chosen=_str(item, "chosen") or _str(item, "pick") or _str(item, "chose"),
+        alt=_str(item, "alt") or _str(item, "rejected") or _str(item, "alternative"),
+        lang=_str(item, "lang") or _str(item, "language"),
+    )
+    return s if s.nonempty() else None
+
+
+def _samples(data: dict) -> list[Sample]:
+    """Human-facing review snippets from TOML ``examples`` (string or array).
+
+    Distinct from ``[[decision.example]]`` (executable given/expect rows).
+    A bare string ``example = "…"`` is accepted when no array-of-tables is used
+    (TOML cannot mix a string ``example`` with ``[[decision.example]]``).
+    """
+    raw = data.get("examples", None)
+    if raw is None:
+        singular = data.get("example", None)
+        if isinstance(singular, str):
+            raw = singular
+        else:
+            return []
+    if isinstance(raw, str):
+        s = _sample_from(raw)
+        return [s] if s else []
+    if not isinstance(raw, list):
+        return []
+    out: list[Sample] = []
+    for item in raw:
+        s = _sample_from(item)
+        if s:
+            out.append(s)
     return out
 
 
@@ -278,6 +350,9 @@ def normalize_impact(raw: str) -> str:
     return s  # preserve unknown custom values for display; HTML sorts them last
 
 
+IMPACT_RANK = {"high": 0, "medium": 1, "low": 2, "": 3}
+
+
 def _rejected(data: dict) -> list[Rejected]:
     out = []
     for key in ("rejected", "alt"):
@@ -311,10 +386,12 @@ def _node_from(kind: str, data: dict, path: Path) -> Node | Problem:
         return Node(
             id=nid, kind=kind, path=path,
             rule=_str(data, "rule"), why=why,
+            explain=_str(data, "explain") if kind == "decision" else "",
             check=_str(data, "check"), test=_str(data, "test"),
             covers=_list(data, "covers"), depends=_list(data, "depends"), assumes=_list(data, "assumes"),
             rejected=_rejected(data) if kind == "decision" else [],
             examples=_examples(data),
+            samples=_samples(data) if kind == "decision" else [],
             requires=req,
             skip=_str(data, "skip"),
             decided_by=decided_by,
@@ -483,6 +560,20 @@ def _validate(g: Graph) -> None:
                     'Add decided_by = "agent:…" or decided_by = "<person>" '
                     "(alias: author). Agents: prefer agent:<name>.",
                 ))
+            if is_agent_author(n.decided_by):
+                if not n.explain.strip():
+                    g.warnings.append(Problem(
+                        "decision.no-explain", n.id,
+                        "agent-proposed decision has no explain.",
+                        'Add explain = "1–2 sentences of what changes for the person."',
+                    ))
+                if not n.has_review_example():
+                    g.warnings.append(Problem(
+                        "decision.no-example", n.id,
+                        "agent-proposed decision has no example.",
+                        'Add examples = [{ chosen = "…", alt = "…", lang = "…" }] '
+                        "or [[decision.example]] given/expect rows.",
+                    ))
             if not n.rejected:
                 add("decision.no-alternative", n.id, "decision names nothing it was chosen over.",
                     "Add a [[decision.rejected]] a sensible person could have picked, "
