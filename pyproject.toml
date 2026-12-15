@@ -4,8 +4,6 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pinned-decision-tests"
-
-version = "0.5.0"
 version = "0.5.0"
 description = "Pinned decision tests: record agent choices as rules with rejected alternatives, held in place by checks or tests."
 readme = "README.md"
