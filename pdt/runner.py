@@ -57,10 +57,14 @@ class Report:
     budget: int
     impact_notes: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    extra_fails: list[str] = field(default_factory=list)
+    extra_notes: list[str] = field(default_factory=list)
 
     def failures(self, gate: bool) -> list[str]:
         out = []
         for r in (*self.decisions.values(), *self.constraints.values()):
+            if r.check in ("retired",):
+                continue
             if r.check == "fail":
                 out.append(f"{r.id}: check fails")
             if gate and r.check == "planned":
@@ -76,14 +80,20 @@ class Report:
             for msg in r.example_fails:
                 out.append(f"{r.id}: {msg}")
         for r in self.decisions.values():
+            if r.check == "retired":
+                continue
             if gate and r.review != "confirmed":
                 label = "agent-proposed" if r.review == "agent-proposed" else r.review
                 out.append(f"{r.id}: {label}, needs a person to confirm or flip it")
+        for r in self.constraints.values():
+            if gate and r.review in ("guessed", "agent-proposed", "stale"):
+                out.append(f"{r.id}: {r.review}, needs a person to reconfirm the constraint")
         for a in self.assumptions.values():
             if a.status == "broken":
                 out.append(f"{a.id}: assumption broken")
         if gate and len(self.changed) > self.budget:
             out.append(f"budget: {len(self.changed)} decisions changed, the budget is {self.budget}")
+        out.extend(self.extra_fails)
         return out
 
 
@@ -221,6 +231,9 @@ def apply_review(g: Graph, n, confirmed, res: DecisionResult) -> None:
         return
     from .graph import is_agent_author
     c = confirmed.get(n.id)
+    if getattr(n, "retired", False):
+        res.review = "n/a"
+        return
     if n.kind == "constraint" and c is None:
         res.review = "n/a"
         return
@@ -255,6 +268,14 @@ def apply_review(g: Graph, n, confirmed, res: DecisionResult) -> None:
 
 def _verify_node(g: Graph, n, confirmed, pins: bool) -> DecisionResult:
     res = DecisionResult(n.id)
+    if getattr(n, "retired", False):
+        res.check = "retired"
+        apply_review(g, n, confirmed, res)
+        return res
+    if getattr(n, "proposal", False) and n.level == 1:
+        res.check = "unchecked"
+        apply_review(g, n, confirmed, res)
+        return res
     if n.level == 1:
         res.check = "unchecked"
     else:
@@ -269,6 +290,8 @@ def _verify_node(g: Graph, n, confirmed, pins: bool) -> DecisionResult:
             res.check = "pass" if r.ok else "fail"
         res.check_output = r.output
         for rej in n.rejected:
+            if getattr(n, "proposal", False) and not rej.patch:
+                continue
             patch = g.dir / rej.patch if rej.patch else None
             if not patch or not patch.is_file():
                 res.pins[rej.value] = "no-patch"
@@ -278,7 +301,16 @@ def _verify_node(g: Graph, n, confirmed, pins: bool) -> DecisionResult:
     return res
 
 
-def run(g: Graph, only: list[str] | None = None, base: str | None = None, pins: bool = True) -> Report:
+def run(
+    g: Graph,
+    only: list[str] | None = None,
+    base: str | None = None,
+    pins: bool = True,
+    *,
+    docs: bool = False,
+    uncovered: list[str] | None = None,
+    gate: bool = False,
+) -> Report:
     confirmed = ledger.read(g)
     assumptions: dict[str, AssumptionResult] = {}
     for a in g.of_kind("assumption"):
@@ -313,8 +345,17 @@ def run(g: Graph, only: list[str] | None = None, base: str | None = None, pins: 
         f"WARN {w.code}  {w.node}: {w.message} — {w.fix}"
         for w in g.warnings
     ]
+    extra_fails = list(ledger.inspect(g, confirmed))
+    extra_notes: list[str] = []
+    from .static import collect_static
+    static_fails, static_notes = collect_static(
+        g, docs=docs, uncovered=uncovered, gate=gate, base=base, only=only,
+    )
+    extra_fails.extend(static_fails)
+    extra_notes.extend(static_notes)
     return Report(decisions, constraints, assumptions, changed, g.budget,
-                  impact_notes=impact_notes, warnings=warnings)
+                  impact_notes=impact_notes, warnings=warnings,
+                  extra_fails=extra_fails, extra_notes=extra_notes)
 
 
 def review_only(g: Graph) -> Report:

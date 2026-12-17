@@ -1,6 +1,7 @@
 """pdt: pinned decision tests.
 
   pdt check [--gate] [--base REF] [--only ID ...] [--no-pins]
+            [--docs] [--uncovered GLOB ...]
   pdt summary
   pdt brief [--unconfirmed] [--by AUTHOR] [--agent-only]
   pdt impact ID
@@ -15,6 +16,9 @@
   pdt flip ID VALUE --rule "..." --why "..." --by NAME
   pdt confirm ID|--all --by NAME [--via AGENT] [--note "..."]
   pdt reject ID --by NAME --note "..."
+  pdt capture NOTES [--feature NAME] [--source TEXT] [--decided-by WHO]
+  pdt render [PATH ...]
+  pdt diff --against REF
   pdt init
 """
 
@@ -32,6 +36,7 @@ from .runner import Report, apply, git, review_only, run
 MARK = {
     "pass": "✓", "fail": "✗", "unchecked": "·",
     "planned": "○", "blocked": "▣", "skipped": "–",
+    "retired": "–",
 }
 
 
@@ -69,6 +74,8 @@ def _render_rule(g: Graph, rid: str, r, kind_label: str = "") -> list[str]:
         state = "BLOCKED"
     elif r.check == "skipped":
         state = "SKIPPED"
+    elif r.check == "retired":
+        state = "RETIRED"
     elif r.check == "fail":
         state = "CHECK FAILS"
     elif not r.pins:
@@ -132,16 +139,32 @@ def render(g: Graph, rep: Report) -> list[str]:
         lines.append(f"changed in this PR: {len(rep.changed)} decision(s), budget {rep.budget}: {', '.join(rep.changed)}")
     for note in rep.impact_notes:
         lines.append(note)
+    for note in getattr(rep, "extra_notes", []) or []:
+        lines.append(note)
     return lines
 
 
 def cmd_check(args) -> int:
     g = _graph(args)
     bad = _problems(g)
-    rep = run(g, only=args.only, base=args.base, pins=not args.no_pins)
+    uncovered = list(getattr(args, "uncovered", None) or [])
+    rep = run(
+        g, only=args.only, base=args.base, pins=not args.no_pins,
+        docs=bool(getattr(args, "docs", False)),
+        uncovered=uncovered,
+        gate=bool(args.gate),
+    )
     for line in render(g, rep):
         _out(line)
     fails = rep.failures(gate=args.gate)
+    # covers.missing is already a record problem (fails normal check). Keep it
+    # visible on --gate even if someone only scans the failure list.
+    if args.gate:
+        for p in g.problems:
+            if p.code == "covers.missing":
+                msg = f"{p.node}: covers.missing — {p.message}"
+                if msg not in fails:
+                    fails.append(msg)
     _out()
     if bad or fails:
         _out(f"FAIL  {len(g.problems)} record error(s), {len(fails)} failure(s)")
@@ -169,7 +192,8 @@ def cmd_summary(args) -> int:
             rej = "; ".join(
                 f"{a.value}" + (f" ({a.why})" if a.why else "") for a in n.rejected
             ) or "—"
-            line = f"- {n.id}: {n.rule}"
+            tag = " [retired]" if n.retired else (f" [{n.status}]" if n.status else "")
+            line = f"- {n.id}{tag}: {n.rule}"
             if n.why:
                 line += f" — {n.why}"
             _out(line)
@@ -178,7 +202,8 @@ def cmd_summary(args) -> int:
     if constraints:
         _out("## Constraints")
         for n in constraints:
-            line = f"- {n.id}: {n.rule}"
+            tag = " [retired]" if n.retired else ""
+            line = f"- {n.id}{tag}: {n.rule}"
             if n.why:
                 line += f" — {n.why}"
             _out(line)
@@ -454,7 +479,7 @@ def cmd_confirm(args) -> int:
         raw_ids = []
 
     if getattr(args, "all", False):
-        ids = [n.id for n in g.of_kind("decision")]
+        ids = [n.id for n in (*g.of_kind("decision"), *g.of_kind("constraint")) if not n.retired]
     elif impact:
         from .graph import normalize_impact
         want = normalize_impact(impact)
@@ -477,8 +502,11 @@ def cmd_confirm(args) -> int:
 
     for nid in ids:
         n = g.nodes.get(nid)
-        if n is None or n.kind != "decision":
-            _out(f"No decision named {nid}.")
+        if n is None or n.kind not in ("decision", "constraint"):
+            _out(f"No decision or constraint named {nid}.")
+            return 2
+        if n.retired:
+            _out(f"{nid} is retired; nothing to confirm.")
             return 2
         c = ledger.append(g, n.id, args.by, note, via=via)
         extra = f" via {c.via}" if c.via else ""
@@ -632,6 +660,9 @@ _CONFIG_TEMPLATE = """\
 # See docs/design.md or skills/pinned-decisions/references/runners.md.
 budget = 5
 timeout = 300
+# Optional: pdt check --gate fails when a changed/new file matching these
+# globs is not listed in any active decision/constraint covers.
+# watch = ["src/**", "lib/**"]
 """
 
 _EXAMPLE_FEATURE = """\
@@ -671,6 +702,64 @@ def _copy_tree(src: Path, dest: Path, *, force: bool) -> list[str]:
             target.chmod(target.stat().st_mode | 0o111)
         notes.append(f"write {target}")
     return notes
+
+
+def cmd_capture(args) -> int:
+    """Append status=proposal records from a notes file of bullets."""
+    from .capture import capture
+
+    g = _graph(args)
+    notes = Path(args.notes)
+    if not notes.is_file():
+        _out(f"No notes file at {notes}.")
+        return 2
+    written, flags = capture(
+        g, notes,
+        feature=args.feature or "captured",
+        source=args.source or "",
+        decided_by=args.decided_by or "",
+    )
+    if written:
+        _out(f"captured {len(written)} proposal(s): {', '.join(written)}")
+    else:
+        _out("No new proposals captured.")
+    for flag in flags:
+        _out(f"note: {flag}")
+    return 1 if flags else 0
+
+
+def cmd_render(args) -> int:
+    """Rewrite <!-- pdt:begin id=... --> blocks in Markdown from active records."""
+    from .docs import render_docs
+
+    g = _graph(args)
+    paths = list(args.paths or [])
+    notes = render_docs(g, paths or None)
+    if not notes:
+        _out("No Markdown files with pdt:begin blocks.")
+        return 0
+    for line in notes:
+        _out(line)
+    return 0
+
+
+def cmd_diff(args) -> int:
+    """List added / reworded / retired / conflicting decisions vs another branch."""
+    from .docs import diff_against
+
+    g = _graph(args)
+    ref = args.against
+    if not ref:
+        _out("Pass --against <branch-or-ref>.")
+        return 2
+    lines = diff_against(g, ref)
+    if not lines:
+        _out(f"No decision differences vs {ref}.")
+        return 0
+    _out(f"Decisions vs {ref}:")
+    for line in lines:
+        _out(line)
+    return 0
 
 
 def cmd_init(args) -> int:
@@ -719,6 +808,11 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--base", help="git ref the pull request starts from")
     c.add_argument("--only", nargs="*", help="only these decisions/constraints")
     c.add_argument("--no-pins", action="store_true")
+    c.add_argument("--docs", action="store_true",
+                   help="also flag missing linked doc sections and retired ids left in Markdown")
+    c.add_argument("--uncovered", action="append", default=[], metavar="GLOB",
+                   help="with --gate, fail when a watched file has no covering decision "
+                        "(repeatable; also reads watch = [...] from decisions/config.toml)")
     c.set_defaults(fn=cmd_check)
 
     s = sub.add_parser("summary", help="compact one-page list of decisions and constraints")
@@ -815,8 +909,32 @@ def main(argv: list[str] | None = None) -> int:
                    help="skills folder in the project (default .agents/skills; "
                         "Claude Code reads .claude/skills)")
     i.add_argument("--with-pre-commit", action="store_true",
-                   help="install templates/pre-commit-pdt-check as .git/hooks/pre-commit")
+                   help="install templates/pre-commit-pdt-check as .git/hooks/pre-commit "
+                        "(runs pdt check --gate)")
     i.set_defaults(fn=cmd_init)
+
+    cap = sub.add_parser(
+        "capture",
+        help="append status=proposal records from a notes file of bullets",
+    )
+    cap.add_argument("notes", help="notes file with bullet decisions / ideas")
+    cap.add_argument("--feature", default="captured",
+                     help="feature file stem under decisions/ (default: captured)")
+    cap.add_argument("--source", default="", help="source label stored in why")
+    cap.add_argument("--decided-by", default="",
+                     help="only when a person or agent was named; never inferred")
+    cap.set_defaults(fn=cmd_capture)
+
+    rend = sub.add_parser(
+        "render",
+        help="regenerate <!-- pdt:begin id=... --> blocks in Markdown",
+    )
+    rend.add_argument("paths", nargs="*", help="Markdown files (default: scan the project)")
+    rend.set_defaults(fn=cmd_render)
+
+    df = sub.add_parser("diff", help="list decision changes vs another branch")
+    df.add_argument("--against", required=True, help="branch or git ref to compare")
+    df.set_defaults(fn=cmd_diff)
 
     args = ap.parse_args(argv)
     return args.fn(args)

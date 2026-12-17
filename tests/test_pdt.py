@@ -818,8 +818,9 @@ class PdtTest(unittest.TestCase):
         # Meaning change resets to guessed.
         rec.write_text(text.replace("fits a short screen", "fits a huge screen"), encoding="utf-8")
         code, out = self.p.pdt("check", "--only", "list-shows-ten")
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         self.assertIn("confirmation reset since last edit", out)
+        self.assertIn("fingerprint no longer matches", out)
         brief = self.p.pdt("brief")
         self.assertEqual(brief[0], 0)
         self.assertIn("list-shows-ten", brief[1])

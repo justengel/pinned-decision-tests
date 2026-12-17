@@ -75,6 +75,8 @@ def open_decision_ids(g: Graph, rep: Report | None = None) -> list[str]:
     confirmed = ledger.read(g, rewrite=False)
     out = []
     for n in g.of_kind("decision"):
+        if n.retired:
+            continue
         if rep is not None:
             st = review_status(rep, n.id)
             if st in ("guessed", "agent-proposed"):
@@ -121,7 +123,8 @@ def migrate_authors(g: Graph, *, write: bool = True) -> list[str]:
     if write:
         for path in dirty_paths:
             ordered = [g.nodes[i] for i in g.file_order[path] if i in g.nodes]
-            records.write_feature(path, ordered)
+            asserts = [a for a in getattr(g, "asserts", []) if a.path == path]
+            records.write_feature(path, ordered, asserts)
             for n in ordered:
                 if n.kind == "decision":
                     n.why_migrated = False
