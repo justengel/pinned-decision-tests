@@ -214,6 +214,45 @@ def _repo_rel(g: Graph, path: Path) -> str:
     return f"{prefix}{rel}" if prefix else rel
 
 
+def apply_review(g: Graph, n, confirmed, res: DecisionResult) -> None:
+    """Fill review status from the ledger + meaning fingerprint. No tests."""
+    if n.kind not in ("decision", "constraint"):
+        res.review = "n/a"
+        return
+    from .graph import is_agent_author
+    c = confirmed.get(n.id)
+    if n.kind == "constraint" and c is None:
+        res.review = "n/a"
+        return
+    if c is None:
+        if is_agent_author(n.decided_by) or getattr(n, "status", "") == "agent":
+            res.review = "agent-proposed"
+            res.review_note = f"by {n.decided_by}" if n.decided_by else ""
+        else:
+            res.review = "guessed"
+            if n.decided_by:
+                res.review_note = f"by {n.decided_by}"
+    elif c.hash != g.meaning_fingerprint(n.id):
+        if is_agent_author(n.decided_by) or getattr(n, "status", "") == "agent":
+            res.review = "agent-proposed"
+            res.review_note = "confirmation reset since last edit"
+        else:
+            res.review = "guessed"
+            res.review_note = "confirmation reset since last edit"
+    elif c.content and c.content != g.content_hash(n.id):
+        moved = [d for d in n.depends if d in g.nodes
+                 and (d not in confirmed
+                      or confirmed[d].hash != g.meaning_fingerprint(d)
+                      or (confirmed[d].content and confirmed[d].content != g.content_hash(d)))]
+        res.review = "stale"
+        res.review_note = (f"rests on {', '.join(moved)}, which changed" if moved
+                           else f"record or covered code changed since {c.by} confirmed it")
+    else:
+        res.review, res.review_note = "confirmed", f"by {c.by} at {c.at}"
+        if c.via:
+            res.review_note += f" via {c.via}"
+
+
 def _verify_node(g: Graph, n, confirmed, pins: bool) -> DecisionResult:
     res = DecisionResult(n.id)
     if n.level == 1:
@@ -235,38 +274,7 @@ def _verify_node(g: Graph, n, confirmed, pins: bool) -> DecisionResult:
                 res.pins[rej.value] = "no-patch"
             elif pins and res.check == "pass":
                 res.pins[rej.value], res.pin_output[rej.value] = pin_proof(g, n, patch)
-    if n.kind != "decision":
-        res.review = "n/a"
-        return res
-    from .graph import is_agent_author
-    c = confirmed.get(n.id)
-    if c is None:
-        if is_agent_author(n.decided_by):
-            res.review = "agent-proposed"
-            res.review_note = f"by {n.decided_by}" if n.decided_by else ""
-        else:
-            res.review = "guessed"
-            if n.decided_by:
-                res.review_note = f"by {n.decided_by}"
-    elif c.hash != g.meaning_fingerprint(n.id):
-        if is_agent_author(n.decided_by):
-            res.review = "agent-proposed"
-            res.review_note = "confirmation reset since last edit"
-        else:
-            res.review = "guessed"
-            res.review_note = "confirmation reset since last edit"
-    elif c.content and c.content != g.content_hash(n.id):
-        moved = [d for d in n.depends if d in g.nodes
-                 and (d not in confirmed
-                      or confirmed[d].hash != g.meaning_fingerprint(d)
-                      or (confirmed[d].content and confirmed[d].content != g.content_hash(d)))]
-        res.review = "stale"
-        res.review_note = (f"rests on {', '.join(moved)}, which changed" if moved
-                           else f"record or covered code changed since {c.by} confirmed it")
-    else:
-        res.review, res.review_note = "confirmed", f"by {c.by} at {c.at}"
-        if c.via:
-            res.review_note += f" via {c.via}"
+    apply_review(g, n, confirmed, res)
     return res
 
 
@@ -307,3 +315,23 @@ def run(g: Graph, only: list[str] | None = None, base: str | None = None, pins: 
     ]
     return Report(decisions, constraints, assumptions, changed, g.budget,
                   impact_notes=impact_notes, warnings=warnings)
+
+
+def review_only(g: Graph) -> Report:
+    """Ledger/fingerprint review status with no checks, tests, or pin proofs.
+
+    Used by ``pdt brief`` (and other read-only listings) so a hung or slow
+    suite cannot block a person from seeing open decisions.
+    """
+    confirmed = ledger.read(g, rewrite=False)
+    decisions: dict[str, DecisionResult] = {}
+    for n in g.of_kind("decision"):
+        res = DecisionResult(n.id, check="unchecked")
+        apply_review(g, n, confirmed, res)
+        decisions[n.id] = res
+    constraints: dict[str, DecisionResult] = {}
+    for n in g.of_kind("constraint"):
+        res = DecisionResult(n.id, check="unchecked")
+        apply_review(g, n, confirmed, res)
+        constraints[n.id] = res
+    return Report(decisions, constraints, {}, [], g.budget)

@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import ledger, records, review as reviewmod, walk as walkmod
 from .graph import CONFIG, DIR, Graph, Rejected, find_root, load
-from .runner import Report, apply, git, run
+from .runner import Report, apply, git, review_only, run
 
 MARK = {
     "pass": "✓", "fail": "✗", "unchecked": "·",
@@ -192,10 +192,14 @@ def cmd_summary(args) -> int:
 
 
 def cmd_brief(args) -> int:
-    """One plain screen of open (guessed / agent-proposed) decisions for fast confirm."""
+    """One plain screen of open (guessed / agent-proposed) decisions for fast confirm.
+
+    Read-only: never runs checks, tests, or pin proofs, and never rewrites the ledger.
+    """
     g = _graph(args)
-    # Use runner status so agent-proposed is distinct from guessed.
-    rep = run(g, pins=False)
+    if g.problems:
+        _problems(g)
+    rep = review_only(g)
     open_ids = reviewmod.open_decision_ids(g, rep)
     open_ids = reviewmod.filter_decision_ids(
         g, rep, open_ids,
@@ -210,7 +214,7 @@ def cmd_brief(args) -> int:
         return 0
     _out("Open decisions — confirm with: pdt confirm <id> --by <you>\n"
          "Or review: pdt review --interactive --by <you>\n")
-    confirmed = ledger.read(g)
+    confirmed = ledger.read(g, rewrite=False)
     for nid in open_ids:
         n = g.nodes[nid]
         r = rep.decisions[nid]
@@ -355,7 +359,8 @@ def _add_walk_filters(p: argparse.ArgumentParser) -> None:
 def cmd_walk(args) -> int:
     """Ordered review queue for agents (high impact first)."""
     g = _graph(args)
-    rep = run(g, pins=False)
+    # Walkthrough only needs review status; never run tests here.
+    rep = review_only(g)
     # Default: unconfirmed queue. --all reviews every decision.
     unconfirmed = not bool(getattr(args, "all", False))
     if getattr(args, "unconfirmed", False):
@@ -382,7 +387,8 @@ def cmd_walk(args) -> int:
 def cmd_next(args) -> int:
     """Hand the agent one decision (high impact first)."""
     g = _graph(args)
-    rep = run(g, pins=False)
+    # Walkthrough only needs review status; never run tests here.
+    rep = review_only(g)
     unconfirmed = not bool(getattr(args, "all", False))
     if getattr(args, "unconfirmed", False):
         unconfirmed = True

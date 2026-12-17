@@ -161,7 +161,11 @@ class Graph:
         return records.dump_node(node).encode("utf-8")
 
     def meaning_fingerprint(self, node_id: str) -> str:
-        """Hash of normalized decision meaning (rule, why, rejected). Ignores whitespace."""
+        """Hash of normalized meaning (rule, why, rejected). Ignores whitespace.
+
+        Constraints hash rule + why (no rejected rows). Decisions keep the
+        historical rule/why/rejected fingerprint so existing ledgers still match.
+        """
         node = self.nodes[node_id]
         h = hashlib.sha256()
         def norm(s: str) -> bytes:

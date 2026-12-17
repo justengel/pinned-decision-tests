@@ -72,7 +72,7 @@ def filter_decision_ids(
 
 def open_decision_ids(g: Graph, rep: Report | None = None) -> list[str]:
     """Ids that still need a person (guessed / agent-proposed / meaning-reset)."""
-    confirmed = ledger.read(g)
+    confirmed = ledger.read(g, rewrite=False)
     out = []
     for n in g.of_kind("decision"):
         if rep is not None:

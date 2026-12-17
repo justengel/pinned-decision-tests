@@ -46,8 +46,12 @@ def _now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def read(g: Graph) -> dict[str, Confirmation]:
-    """Latest confirmation per decision. Lazy-rehashes legacy rows once."""
+def read(g: Graph, *, rewrite: bool = True) -> dict[str, Confirmation]:
+    """Latest confirmation per decision. Lazy-rehashes legacy rows once.
+
+    ``rewrite=False`` is for read-only commands (``pdt brief``): never write
+    the ledger, even when a legacy row would otherwise be rebound.
+    """
     out: dict[str, Confirmation] = {}
     p = g.dir / LEDGER
     if not p.exists():
@@ -60,7 +64,7 @@ def read(g: Graph) -> dict[str, Confirmation]:
             continue
         d = json.loads(line)
         nid = d["id"]
-        if not d.get("fp") and nid in g.nodes and g.nodes[nid].kind == "decision":
+        if rewrite and not d.get("fp") and nid in g.nodes and g.nodes[nid].kind in ("decision", "constraint"):
             # Legacy: bind to current meaning + content so old ledgers keep working.
             d = {
                 "id": nid,
@@ -73,16 +77,24 @@ def read(g: Graph) -> dict[str, Confirmation]:
                 "fp": True,
             }
             changed = True
-        elif d.get("fp") and not d.get("content") and nid in g.nodes:
+        elif rewrite and d.get("fp") and not d.get("content") and nid in g.nodes:
             d = {**d, "content": g.content_hash(nid)}
             changed = True
+        elif not d.get("fp") and nid in g.nodes and g.nodes[nid].kind in ("decision", "constraint"):
+            # Read-only: still present the rebound meaning without writing.
+            d = {
+                **d,
+                "hash": g.meaning_fingerprint(nid),
+                "content": d.get("content") or g.content_hash(nid),
+                "fp": True,
+            }
         entries.append(d)
         out[nid] = Confirmation(
             nid, d["hash"], d.get("by", ""), d.get("at", ""),
             d.get("note", ""), d.get("via", ""), d.get("content", ""),
             fp=bool(d.get("fp", True)),
         )
-    if changed:
+    if rewrite and changed:
         with p.open("w", encoding="utf-8") as f:
             for d in entries:
                 f.write(json.dumps({
