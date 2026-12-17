@@ -149,7 +149,10 @@ OK
 ```
 pdt init [--with-agents] [--with-skill] [--with-pre-commit] [--force]
 pdt summary | pdt brief
-pdt check [--gate] [--base REF] [--only ID ...] [--no-pins]
+pdt check [--gate] [--base REF] [--only ID ...] [--no-pins] [--docs] [--uncovered GLOB ...]
+pdt capture NOTES
+pdt render [PATH ...]
+pdt diff --against REF
 pdt impact ID
 pdt review [--base REF] [--html OUT] [--interactive --by NAME]
 pdt walk | pdt next [--json] [--unconfirmed] [--skip-low]
@@ -261,7 +264,7 @@ pdt check --gate --base origin/main   # adopting repos after confirmations exist
 
 GitHub Actions workflow in this repo: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (Python 3.11–3.13 on Linux, plus Windows).
 
-Optional pre-commit hook: [templates/pre-commit-pdt-check](templates/pre-commit-pdt-check) (`pdt init --with-pre-commit`).
+Optional pre-commit hook: [templates/pre-commit-pdt-check](templates/pre-commit-pdt-check) (`pdt init --with-pre-commit` runs `pdt check --gate`). Set `watch = ["src/**"]` in `decisions/config.toml` so `--gate` fails when a watched file has no covering decision.
 
 ## FAQ
 
@@ -297,7 +300,7 @@ That’s **PLANNED** (exit 0 on `pdt check`, fails `--gate`). Ship the record ea
 
 - **Experimental (0.x).** The record format may still change before 1.0; [CHANGELOG.md](CHANGELOG.md) will say how to migrate.
 - Package: `pinned-decision-tests` (CLI: `pdt`) · version see [CHANGELOG.md](CHANGELOG.md)
-- Tests: `python -m unittest tests.test_pdt` · full: `python scripts/ci.py`
+- Tests: `python -m unittest tests.test_pdt tests.test_pdt_060` · full: `python scripts/ci.py`
 - Examples: `todo-list` (Rust + `check`), `pytest-shortener` (pytest + `test`), `design-only` (constraints + planned)
 
 ## Contributing

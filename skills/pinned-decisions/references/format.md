@@ -31,6 +31,10 @@ examples = [
 ]
 check = "cargo test --quiet --test decisions page_holds_ten"
 covers = ["src/lib.rs"]
+docs = ["DESIGN.md#listing"]
+status = "agent"          # proposal | agent | confirmed | retired
+# supersedes = ["old-page-size"]
+# forbid = [{ pattern = "PAGE = 25", paths = ["src/**"] }]
 
 [[decision.rejected]]
 value = "25"
@@ -39,7 +43,9 @@ patch = "page-size.25.patch"
 # decided_by = "agent:Visual Docs"  # optional per rejected option
 ```
 
-Required: `id`, `rule`, ≥1 `[[decision.rejected]]`. Optional: `why`, `explain`, `impact`, `tags`, `examples` (review snippets), `decided_by`/`author`, `covers`, `depends`, `assumes`, `check` **or** `test` (not both), `requires`, `skip`, `[[decision.example]]` (executable given/expect).
+Required: `id`, `rule`, ≥1 `[[decision.rejected]]` (optional while `status = proposal`). Optional: `why`, `explain`, `impact`, `tags`, `examples` (review snippets), `decided_by`/`author`, `covers`, `depends`, `assumes`, `docs`, `forbid`, `status`, `supersedes`, `check` **or** `test` (not both), `requires`, `skip`, `[[decision.example]]` (executable given/expect).
+
+Retire instead of delete: keep the rule, set `status = "retired"`. `[[assert]]` tables (no runner) compare JSON/TOML dotted paths or require text in a file.
 
 `examples` is for phone/chat review (chosen/alt, before/after, or a string). It is **not** the same as `[[decision.example]]` pin rows. A string `example = "…"` works only when you are not also using `[[decision.example]]` (TOML type clash).
 

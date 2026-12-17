@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.6.0
+
+Gate coverage, first-class lifecycle, and brainstorm capture (TOML additions are backward-compatible; budget default remains 5).
+
+- `pdt brief` / `pdt walk` / `pdt next` are read-only and never run tests, so a slow check cannot hang the review list.
+- `pdt check --gate --uncovered <glob>` plus `watch = […]` in `decisions/config.toml`: a changed/new file under watched paths with no covering decision fails the gate. `covers.missing` still fails check and is listed on `--gate`. `pdt init --with-pre-commit` installs a hook that runs `pdt check --gate`.
+- Lifecycle field `status = proposal | agent | confirmed | retired` and `supersedes = [ids]`. Retired records stay as tombstones (rule kept). Ledger rows are deduped; `pdt check` fails when a confirmation id is gone or the meaning fingerprint no longer matches. Rewording a confirmed constraint also needs reconfirm (`pdt confirm` accepts constraint ids). `status = proposal` may omit patch/test so spoken decisions can be captured immediately.
+- `forbid = [{ pattern = "…", paths = ["glob"] }]` on decisions, constraints, and rejected options: plain substring search, no runner.
+- `[[assert]]` tables compare a JSON/TOML dotted path to a value or require that text appears in a file. No runner.
+- `docs = ["DESIGN.md#section"]`; `pdt check --docs`; `pdt render` rewrites `<!-- pdt:begin id=... -->` blocks; `pdt diff --against <branch>`.
+- `pdt capture <notes>` appends `status = proposal` rows, never invents a person as `decided_by`, skips existing ids, and flags contradictions.
+- `status = "confirmed"` in TOML is advisory. The ledger remains the source of truth for confirmation.
+
 ## 0.5.0
 
 Walkthrough review + plain-language explain/examples (backward-compatible TOML; budget default remains 5).

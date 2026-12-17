@@ -14,7 +14,7 @@ python -m pip install -e .
 # unit tests + skill validation + examples
 python scripts/ci.py
 # or:
-python -m unittest tests.test_pdt
+python -m unittest tests.test_pdt tests.test_pdt_060
 python scripts/validate_skill.py
 ```
 
