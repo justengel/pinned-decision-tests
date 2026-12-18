@@ -92,7 +92,7 @@ def capture(
     g: Graph,
     notes_path: Path,
     *,
-    feature: str = "captured",
+    feature: str = "decisions",
     source: str = "",
     decided_by: str = "",
 ) -> tuple[list[str], list[str]]:
@@ -106,6 +106,7 @@ def capture(
     written: list[str] = []
     flags: list[str] = []
     dest = g.dir / f"{feature}.toml"
+    g.dir.mkdir(parents=True, exist_ok=True)
     existing_text = dest.read_text(encoding="utf-8") if dest.exists() else ""
     chunks = [existing_text.rstrip()] if existing_text.strip() else [
         "# Captured proposals. status = proposal until a person decides.\n"

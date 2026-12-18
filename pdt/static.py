@@ -154,7 +154,7 @@ def _forbid_hits(g: Graph, owner: str, rules: list[Forbid], default_paths: list[
 def check_forbid(g: Graph, only: list[str] | None = None) -> list[str]:
     fails: list[str] = []
     for n in g.nodes.values():
-        if n.kind not in ("decision", "constraint") or n.retired:
+        if n.kind not in ("decision", "constraint") or n.retired or getattr(n, "flexible", False):
             continue
         if only and n.id not in only:
             continue
@@ -180,7 +180,7 @@ def _changed_files(g: Graph, base: str | None) -> list[str] | None:
 
 def _is_covered(g: Graph, rel: str) -> bool:
     for n in g.nodes.values():
-        if n.kind not in ("decision", "constraint") or n.retired:
+        if n.kind not in ("decision", "constraint", "flexible") or n.retired:
             continue
         for c in n.covers:
             c = c.replace("\\", "/")

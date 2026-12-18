@@ -326,7 +326,7 @@ class PdtTest(unittest.TestCase):
         self.p.decision("b", check=PAGE_HOLDS_10, depends=["a", "ghost"])
         codes = {p.code for p in load(self.p.root).problems}
         self.assertTrue(
-            {"decision.no-alternative", "depends.cycle", "ref.unknown", "rejected.no-patch"} <= codes,
+            {"decision.no-alternative", "depends.cycle", "ref.unknown"} <= codes,
             codes,
         )
 
@@ -512,7 +512,7 @@ class PdtTest(unittest.TestCase):
         self.assertIn("BLOCKED", out)
         self.assertIn("no runner matches", out)
 
-    def test_a_named_rejection_without_a_patch_still_fails(self):
+    def test_a_named_rejection_without_a_patch_is_enough(self):
         self.p.decision(
             "slug-charset",
             check=PAGE_HOLDS_10,
@@ -527,10 +527,11 @@ class PdtTest(unittest.TestCase):
             newline="\n",
         )
         code, out = self.p.pdt("check")
-        self.assertEqual(code, 1, out)
-        self.assertIn("rejected.no-patch", out)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("rejected.no-patch", out)
         self.assertIn("slug-charset", out)
         self.assertNotIn("decision.no-alternative", out)
+        self.assertIn("passes", out)
 
     def test_design_only_fixture_passes_and_gate_fails_planned(self):
         env = dict(**{k: v for k, v in __import__("os").environ.items()})
@@ -572,7 +573,7 @@ class PdtTest(unittest.TestCase):
             cwd=ROOT, capture_output=True, text=True, env=env,
         )
         self.assertEqual(brief.returncode, 0, brief.stdout)
-        self.assertIn("Open decisions", brief.stdout)
+        self.assertIn("Open decided items", brief.stdout)
         self.assertIn("isbn-required-on-create", brief.stdout)
         self.assertIn("picked:", brief.stdout)
         self.assertIn("rejected:", brief.stdout)
@@ -638,6 +639,7 @@ class PdtTest(unittest.TestCase):
             "pdt confirm", "pdt review", "--via",
             "confirmation reset since last edit",
             "pdt walk", "pdt next", "explain",
+            "decisions.toml", "flexible", "Regret Test",
         ):
             self.assertIn(needle, root, needle)
         self.assertTrue((ROOT / "templates" / "pre-commit-pdt-check").is_file())
@@ -648,7 +650,8 @@ class PdtTest(unittest.TestCase):
         dest.mkdir()
         self.assertEqual(main(["--root", str(dest), "init"]), 0)
         self.assertTrue((dest / "decisions" / "config.toml").is_file())
-        self.assertTrue((dest / "decisions" / "example.toml").is_file())
+        self.assertTrue((dest / "decisions" / "decisions.toml").is_file())
+        self.assertFalse((dest / "decisions" / "example.toml").exists())
         cfg = (dest / "decisions" / "config.toml").read_text(encoding="utf-8")
         self.assertIn("[runner.pytest]", cfg)
         before = cfg

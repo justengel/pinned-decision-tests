@@ -86,11 +86,13 @@ def walk_queue(
         ids = reviewmod.open_decision_ids(g, rep)
         # Include stale (open_decision_ids is guessed/agent-proposed only).
         for n in g.of_kind("decision"):
+            if n.flexible or n.retired:
+                continue
             st = reviewmod.review_status(rep, n.id)
             if st == "stale" and n.id not in ids:
                 ids.append(n.id)
     else:
-        ids = [n.id for n in g.of_kind("decision")]
+        ids = [n.id for n in g.of_kind("decision") if not n.flexible and not n.retired]
     ids = reviewmod.filter_decision_ids(
         g, rep, ids,
         unconfirmed=unconfirmed,

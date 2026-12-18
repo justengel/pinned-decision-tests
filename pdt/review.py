@@ -75,7 +75,7 @@ def open_decision_ids(g: Graph, rep: Report | None = None) -> list[str]:
     confirmed = ledger.read(g, rewrite=False)
     out = []
     for n in g.of_kind("decision"):
-        if n.retired:
+        if n.retired or n.flexible:
             continue
         if rep is not None:
             st = review_status(rep, n.id)

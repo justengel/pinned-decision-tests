@@ -3,7 +3,7 @@
 set -e
 dir=$(pwd)
 while [ "$dir" != "/" ]; do
-  if [ -d "$dir/decisions" ]; then
+  if [ -d "$dir/decisions" ] || [ -f "$dir/decisions.toml" ]; then
     cd "$dir"
     if command -v pdt >/dev/null 2>&1; then
       exec pdt check "$@"
@@ -12,5 +12,5 @@ while [ "$dir" != "/" ]; do
   fi
   dir=$(dirname "$dir")
 done
-echo "pdt-check: no decisions/ folder above $(pwd)" >&2
+echo "pdt-check: no decisions/ folder or decisions.toml above $(pwd)" >&2
 exit 2

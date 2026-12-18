@@ -133,7 +133,7 @@ def inspect(g: Graph, confirmed: dict[str, Confirmation] | None = None) -> list[
             continue
         if node.kind not in ("decision", "constraint"):
             continue
-        if node.retired:
+        if node.retired or getattr(node, "flexible", False):
             continue
         if c.fp and c.hash != g.meaning_fingerprint(nid):
             fails.append(

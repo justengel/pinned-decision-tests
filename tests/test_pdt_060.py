@@ -288,7 +288,7 @@ class Pdt060Test(unittest.TestCase):
         code, out = self.p.pdt("capture", str(notes), "--source", "standup")
         self.assertEqual(code, 1, out)  # contradictions / dupes
         self.assertIn("already recorded", out)
-        captured = (self.p.root / "decisions/captured.toml").read_text(encoding="utf-8")
+        captured = (self.p.root / "decisions/decisions.toml").read_text(encoding="utf-8")
         self.assertIn('status = "proposal"', captured)
         self.assertIn("spoken-limit", captured)
         self.assertNotIn("decided_by", captured)
