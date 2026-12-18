@@ -6,7 +6,7 @@
 
 **Record the choices an agent would have asked about — then pin them so they can’t silently drift.**
 
-`pdt` is a small, language-agnostic CLI: agents write plain-language rules with rejected alternatives; checks or tests hold those choices in place; a person confirms meaning; CI fails when something is unpinned, planned, or stale.
+`pdt` is a small, language-agnostic CLI: agents write plain-language rules with rejected alternatives; unit tests, `forbid`, and `[[assert]]` hold those choices in place; a person confirms meaning; CI fails when a **decided** rule drifts.
 
 ```text
 ✓ short-codes-are-seven  Short codes are 7 characters long.  pinned (5 fails)
@@ -25,7 +25,7 @@
 - [60-second quickstart](#60-second-quickstart)
 - [Core concepts](#core-concepts)
 - [Runner config](#runner-config)
-- [When a rejected-option patch goes stale](#when-a-rejected-option-patch-goes-stale)
+- [Optional mutation proofs](#optional-mutation-proofs)
 - [Agent integration](#agent-integration)
 - [CI and pre-commit](#ci-and-pre-commit)
 - [FAQ](#faq)
@@ -37,17 +37,17 @@
 
 AI agents (and busy teammates) make product choices while building: page size, error shape, storage format, security boundaries. Most of the time you would have said “use your best guess” — but those guesses pile up into the product, and nothing stops the next edit from undoing a choice you already confirmed.
 
-ADRs document intent; they drift. Unit tests lock behavior; they don’t say what was rejected or that a person accepted the meaning. **Pinned decision tests** sit in between: a short, reviewable list of forks, each held by a check that fails when the rejected option is swapped back in.
+ADRs document intent; they drift. Unit tests lock behavior; they don’t say what was rejected or that a person accepted the meaning. **Pinned decision tests** sit in between: a short, reviewable list of load-bearing forks, each held by the project's own tests (and optionally `forbid` / `[[assert]]`).
 
 ## Minimal path
 
 You don't write these by hand. The agent records the decisions and writes the tests; you answer the questions it would otherwise have interrupted you with, in one batch, when it suits you.
 
 1. **Install once:** `pipx install "git+https://github.com/justengel/pinned-decision-tests.git"`
-2. **Set up the project:** `pdt init --with-agents --with-skill` (adds `decisions/`, `AGENTS.md`, and the agent skill).
-3. **Work as usual.** When the agent makes a choice you would have been asked about (page size, error shape, a limit), it writes a one-line rule, the option it rejected, and a test that fails if the rejected option comes back.
+2. **Set up the project:** `pdt init --with-agents --with-skill` (adds `decisions/decisions.toml`, `AGENTS.md`, and the agent skill).
+3. **Work as usual.** Before editing files, the agent runs `pdt brief <files>`. When it makes a choice you would have been asked about (page size, error shape, a limit), it writes a one-line rule, the option it rejected, and a unit test that holds the chosen behavior. Non-binding notes go in `[[flexible]]`.
 4. **Review:** `pdt brief` (or `pdt review --agent-only` / `--interactive --by <you>` / `--html out.html`) lists open choices. On phone or in chat, `pdt next --json` / `pdt walk --unconfirmed --json` walks one decision at a time (high impact first) with `explain` + examples. Agents set `decided_by = "agent:…"`, optional `impact` / `tags` for HTML grouping. Say yes and confirm (`pdt confirm --impact low --by <you>` for a low-impact batch); reject (`pdt reject`) records a pending flip note without changing code; or flip when you want the other option applied.
-5. **Before merge:** `pdt check` proves every recorded choice is still held by a test.
+5. **Before merge:** `pdt check` proves every **decided** choice is still held. Flexible notes do not fail the gate.
 
 That is the whole loop. Everything below (statuses, runners, `--gate`, `impact`, `flip`, review filters) is there when you need it.
 
@@ -71,7 +71,7 @@ The tests the agent wrote to pin a choice live in your normal test folders, so t
 ```mermaid
 flowchart LR
   A[Discuss / build] --> B["Record [[decision]] or [[constraint]]"]
-  B --> C["Pin with check / test + pdt alt"]
+  B --> C["Pin with check / test / forbid / assert"]
   C --> D["Person: pdt confirm"]
   D --> E["CI: pdt check --gate"]
   E -->|unpinned / planned / stale| C
@@ -95,7 +95,7 @@ cd your-project
 pdt init --with-agents --with-skill
 ```
 
-Edit `decisions/<feature>.toml`:
+Edit `decisions/decisions.toml` (or a few area files such as `security.toml`):
 
 ```toml
 [[constraint]]
@@ -114,9 +114,10 @@ why = "Lets draft rows through that cannot be fulfilled later."
 ```
 
 ```bash
-pdt brief          # open (guessed) decisions
-pdt check          # pins / planned / blocked
-pdt check --gate   # also fail planned, blocked, guessed/stale
+pdt brief src/catalog.py   # decided rules covering those files
+pdt brief                  # open (guessed) decisions, then flexible notes
+pdt check                  # tests / planned / blocked
+pdt check --gate           # also fail planned, blocked, guessed/stale (decided only)
 pdt confirm isbn-required-on-create --by you
 ```
 
@@ -148,7 +149,7 @@ OK
 
 ```
 pdt init [--with-agents] [--with-skill] [--with-pre-commit] [--force]
-pdt summary | pdt brief
+pdt summary | pdt brief [FILE ...] [--files FILE ...]
 pdt check [--gate] [--base REF] [--only ID ...] [--no-pins] [--docs] [--uncovered GLOB ...]
 pdt capture NOTES
 pdt render [PATH ...]
@@ -171,7 +172,8 @@ pdt flip ID VALUE --rule "..." --why "..." --by NAME
 | --- | --- |
 | **`[[constraint]]`** | Hard boundary / plain fact. No rejected alternative. Easy default. |
 | **`[[decision]]`** | Real fork. Needs ≥1 `[[decision.rejected]]`. |
-| **Pin** | With the rejected option applied (`pdt alt` patch), the check/test must **fail**. |
+| **Pin** | Default: the unit test / `check` holds the chosen behavior; `forbid` and `[[assert]]` catch banned text. Optional: apply a `.patch` or `mutate` and the check must **fail**. |
+| **Flexible** | `[[flexible]]` / `binding = "flexible"` notes. Listed separately; they do not fail `--gate`. |
 | **Confirmation** | Person-owned ledger (`pdt confirm`). Stores a **meaning fingerprint**; editing rule/why/rejected resets to guessed. |
 | **`--via`** | Agents may confirm only after an explicit person yes, with `--by <person> --via <agent>`. |
 
@@ -213,17 +215,30 @@ See [docs/design.md](docs/design.md) for placeholders, `need_files` / `need_env`
 
 Checks and runner commands run through your shell, like Makefile targets. Only run `pdt check` in a repository whose `decisions/` you trust (see [SECURITY.md](SECURITY.md)).
 
-## When a rejected-option patch goes stale
+## Optional mutation proofs
 
-Each rejected option is stored as a small patch (`decisions/<id>.<value>.patch`). When the code around it changes, the patch can stop applying and `pdt check` reports:
+Default pins do **not** need a patch. The unit test (or `check`) runs on the chosen code. Use a mutation proof only when you want `pdt check` to apply the rejected option and require the test to fail.
+
+**`mutate`** (preferred when a unique string replace is enough):
+
+```toml
+[[decision.rejected]]
+value = "5"
+why = "Shorter codes collide sooner."
+mutate = { file = "shortener.py", replace = "CODE_LEN = 7", with = "CODE_LEN = 5" }
+```
+
+`replace` must match exactly once. This is language-agnostic text and does not depend on line numbers.
+
+**`.patch`** (legacy / rare): `pdt alt <id> <value>` still records `decisions/<id>.<value>.patch`. When the surrounding code changes, the patch can stop applying:
 
 ```text
 list-shows-ten: the patch for '25' no longer applies; run: pdt alt list-shows-ten 25 --refresh
 ```
 
-1. **Refresh:** `pdt alt <id> <value> --refresh` re-applies the old patch to the current code with a git 3-way merge and saves the result as the new patch. Your code is left exactly as it was. Commit or stage your changes first.
-2. **If the code was rewritten** and the merge conflicts, refresh changes nothing and says so. Edit the code to the rejected option by hand, then run `pdt alt <id> <value>`: it saves the new patch and puts your chosen code back.
-3. Run `pdt check` to confirm it still pins. An agent following the skill does both steps itself.
+1. **Refresh:** `pdt alt <id> <value> --refresh` re-applies the old patch with a git 3-way merge. Commit or stage first.
+2. **If the code was rewritten**, edit to the rejected option by hand, then `pdt alt <id> <value>`.
+3. Or drop `patch =` and keep the unit test — patches are never required.
 
 ## Agent integration
 
@@ -278,7 +293,7 @@ ADRs are prose. They don’t fail CI when the code drifts. A pinned decision car
 <details>
 <summary>How is this different from a normal unit test?</summary>
 
-A unit test can pass under both forks. A **pin** requires that swapping in the rejected alternative makes the check fail. Confirmations also record that a person accepted the meaning (fingerprint), not just that tests are green.
+A unit test holds the chosen behavior. The decision record names the rejected option so the next edit does not silently undo it. Optional `mutate` / `.patch` proofs still require that swapping the rejected option in makes the check fail. Confirmations record that a person accepted the meaning (fingerprint).
 
 </details>
 
@@ -300,8 +315,8 @@ That’s **PLANNED** (exit 0 on `pdt check`, fails `--gate`). Ship the record ea
 
 - **Experimental (0.x).** The record format may still change before 1.0; [CHANGELOG.md](CHANGELOG.md) will say how to migrate.
 - Package: `pinned-decision-tests` (CLI: `pdt`) · version see [CHANGELOG.md](CHANGELOG.md)
-- Tests: `python -m unittest tests.test_pdt tests.test_pdt_060` · full: `python scripts/ci.py`
-- Examples: `todo-list` (Rust + `check`), `pytest-shortener` (pytest + `test`), `design-only` (constraints + planned)
+- Tests: `python -m unittest tests.test_pdt tests.test_pdt_060 tests.test_pdt_070` · full: `python scripts/ci.py`
+- Examples: `todo-list` (Rust + `check` + optional patches), `pytest-shortener` (pytest + `test` + `mutate`), `design-only` (constraints + planned, `decisions.toml`)
 
 ## Contributing
 

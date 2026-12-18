@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.7.0
+
+Dogfooding cleanup: fewer files, patches opt-in, flexible notes, file-scoped brief.
+
+- Default enforcement is a normal unit test (`test` / `check`) plus `forbid` and `[[assert]]`. A rejected option no longer requires a `.patch`. Existing patches still pin when present.
+- Optional `mutate = { file, replace, with }` on `[[decision.rejected]]`: unique string replace, language-agnostic, no line numbers. Ambiguous or missing matches fail the pin proof.
+- `pdt init` and `pdt capture` default to `decisions/decisions.toml`. A top-level `decisions.toml` also loads. Multi-file layouts stay supported; docs no longer encourage one TOML per feature.
+- `[[flexible]]` (alias `[[note]]`) and `binding = "flexible"` are non-blocking prose. Only **decided** items fail `pdt check --gate`. `pdt brief` lists load-bearing decided items first, then flexible notes.
+- File-scoped `pdt brief <files...>` / `--files` returns the decided rules (and flexible notes) whose `covers` match those paths.
+- Agent docs (`AGENTS.md`, skill) lead with a 3-step workflow: file-scoped brief, never contradict decided without asking (Regret Test), `pdt check` before commit.
+
 ## 0.6.0
 
 Gate coverage, first-class lifecycle, and brainstorm capture (TOML additions are backward-compatible; budget default remains 5).

@@ -83,10 +83,9 @@ def main() -> None:
         "followup_message": (
             "pdt check failed. Do not finish yet.\n\n"
             + "\n\n".join(failures)
-            + "\n\nIf a decision is unpinned, the check still passes with the rejected "
-            "alternative. Fix the check so it tells the two forks apart. Record the "
-            "alternative with `pdt alt`. Do not write a patch by hand. Do not run "
-            "`pdt confirm` or `pdt flip`."
+            + "\n\nIf a decision is unpinned, an optional patch or mutate still lets "
+            "the check pass. Fix the test so it holds the chosen behavior. Do not "
+            "write a patch by hand. Do not run `pdt confirm` or `pdt flip`."
         )
     })
 

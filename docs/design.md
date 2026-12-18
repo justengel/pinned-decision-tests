@@ -1,6 +1,6 @@
 # Format and runner specification
 
-Pinned decision tests should replace ADRs and spec-kit prose for the choices that matter: each record is human-readable in one glance, and the runner proves the rejected options are still rejected. Drift is a failing check, not a stale document.
+Pinned decision tests should replace ADRs and spec-kit prose for the choices that matter: each record is human-readable in one glance, and the project's tests hold the chosen behavior. Drift is a failing check, not a stale document.
 
 This document is the format and runner contract that `pdt` implements.
 
@@ -8,7 +8,7 @@ This document is the format and runner contract that `pdt` implements.
 
 - **Very human readable.** A product person can skim a feature file and know what is true, why, and what was turned down.
 - **Runs.** Words alone are allowed; anything with a check, a test, or examples is enforced in CI.
-- **Feature files, many decisions.** Keep TOML and `[[decision]]` arrays. No one-file-per-decision.
+- **One default record file.** `decisions/decisions.toml` (or optional 3–5 area files). Multi-file layouts still load. No one-file-per-decision.
 - **Per-decision confirm / stale / budget.** Hashing, depends, assumes, and the PR budget are per `id`, not per file.
 - **Any consumer:** any repo that wants pinned decisions. Adopting projects define their own `[runner.*]` entries; pdt ships none for a specific language or engine.
 
@@ -22,7 +22,7 @@ This document is the format and runner contract that `pdt` implements.
 
 ## Feature file layout
 
-`decisions/<feature>.toml` holds assumptions, constraints, and decisions for one area (`listing.toml`, `codes.toml`, `catalog.toml`).
+Default: `decisions/decisions.toml` holds assumptions, constraints, decisions, and flexible notes. Optional area files (`security.toml`, `ui.toml`, `architecture.toml`) are fine. A top-level `decisions.toml` also loads. Older multi-file trees keep working.
 
 ```toml
 [[assumption]]
@@ -48,18 +48,20 @@ assumes = ["screen-rows"]
 [[decision.rejected]]
 value = "25"
 why = "Fewer pages, but it scrolls off a short screen."
-patch = "page-size.25.patch"
+# optional: mutate = { file = "src/lib.rs", replace = "PAGE: usize = 10", with = "PAGE: usize = 25" }
 
 [[decision.example]]
 given = { rows = 30 }
 expect = { len = 10 }
 ```
 
-There is **no `intent`**. Grouping is the feature file name.
+There is **no `intent`**. Prefer one `decisions.toml`; area file names are optional grouping.
 
 - **`[[decision]]`** — a real fork. Must have ≥1 `[[decision.rejected]]`.
 - **`[[constraint]]`** (alias **`[[boundary]]`**) — hard boundary, not a fork. No rejected required.
+- **`[[flexible]]`** (alias **`[[note]]`**) — non-blocking prose. Never fails `--gate`.
 - **`[[assumption]]`** — something decisions rest on; optional `check`.
+- **`binding`** — `decided` (default) or `flexible` on a decision/constraint.
 
 ### Decision fields
 
@@ -80,6 +82,7 @@ There is **no `intent`**. Grouping is the feature file name.
 | `docs` | no | Markdown links such as `DESIGN.md#section`. |
 | `forbid` | no | `[{ pattern, paths }]` plain-text bans (no runner). |
 | `status` | no | `proposal` \| `agent` \| `confirmed` \| `retired`. Ledger still owns confirmation. |
+| `binding` | no | `decided` (default, load-bearing) \| `flexible` (non-blocking note). |
 | `supersedes` | no | Ids this record replaces; those ids must be `retired`. |
 | `check` | no | Bash command (verification level 2). |
 | `test` | no | `path::name` into the project's runner (level 3). |
@@ -99,11 +102,12 @@ Missing `decided_by`/`author` emits warning `decision.no-author` on `pdt check` 
 [[decision.rejected]]
 value = "25"                          # required: the option we turned down
 why = "Scrolls off a short screen."   # optional
+mutate = { file = "src/lib.rs", replace = "…", with = "…" }  # optional unique replace
 patch = "page-size.25.patch"          # optional; written by `pdt alt`
 decided_by = "agent:Visual Docs"      # optional
 ```
 
-A `[[decision]]` without `[[decision.rejected]]` is an error — use `[[constraint]]` for non-forks. A rejected value may omit `patch` while the level-3 test file is still missing (planned). Once the test file exists, or when using bash `check`, a missing patch is `rejected.no-patch`.
+A `[[decision]]` without `[[decision.rejected]]` is an error — use `[[constraint]]` for non-forks. A rejected value may omit `patch` and `mutate`. Default enforcement is the unit test / `check` on the chosen code, plus `forbid` and `[[assert]]`. If `patch =` names a file, that file must exist (`rejected.no-patch`).
 
 ### Examples
 
@@ -218,13 +222,17 @@ need_files = ["integration/config.json"]
 
 ## Pin proof
 
-A rejected option is **pinned** only if, with that option in place, verification fails in a way that proves the fork:
+Default enforcement: the decision's `check` or `test` must **pass** on the chosen code. `forbid` and `[[assert]]` run with no runner. A rejected option is documentation unless a mutation proof is present.
 
+Optional mutation proof (rare):
+
+- If the rejected row has **`mutate`**: copy the project, replace `replace` with `with` in `file` (must match exactly once), then run `check` or `test`. The run must fail.
 - If the rejected row has a **`patch`**: apply it on a project copy, then run the decision's `check` or `test`. The run must fail. Prefer failure of at least one **example** when examples exist under a pytest runner; a failing suite is enough for `check`.
-- If there is **no patch** and the decision is level 2/3: the record is incomplete (`alt.no-patch` / `rejected.no-patch`) until `pdt alt` records one.
+- If both are set, `mutate` is used.
 - Level 1 (words only) does not run a pin proof.
+- Flexible notes are never pin-proved and never fail `--gate`.
 
-**Unpinned stays an error** for level 2/3: if the patched tree still passes, pdt fails the decision.
+**Unpinned stays an error** when a mutation proof is present: if the mutated tree still passes, pdt fails the decision.
 
 ---
 
@@ -275,7 +283,7 @@ pdt walk [--unconfirmed] [--agent-only] [--by AUTHOR] [--json]
          [--impact LEVEL] [--min-impact LEVEL] [--skip-low] [--skip ID ...]
 pdt next                               # one walk card; same filters as walk
 pdt summary                            # all decisions/constraints + rejected
-pdt brief [--unconfirmed] [--by AUTHOR] [--agent-only]
+pdt brief [FILE ...] [--files FILE ...] [--unconfirmed] [--by AUTHOR] [--agent-only]
 pdt impact ID                          # docs/tests that still reference id / key terms
 pdt migrate [--dry-run]                # persist decided_by lifted from why
 pdt alt ID VALUE --why "..."           # record working-tree edit as rejected patch
@@ -283,16 +291,16 @@ pdt alt ID VALUE --refresh            # re-cut a stale patch against current cod
 pdt confirm ID [ID ...]|--all|--impact LEVEL --by NAME [--via AGENT] [--note "..."]
 pdt reject ID --by NAME --note "..."   # pending flip note; no code change
 pdt flip ID VALUE --rule "..." --why "..." --by NAME
-pdt capture NOTES [--feature NAME] [--decided-by WHO]
+pdt capture NOTES [--feature NAME] [--decided-by WHO]   # default file decisions.toml
 pdt render [PATH ...]
 pdt diff --against REF
 ```
 
 - **`summary`**: compact alignment list from the TOML. Decisions with rejected; constraints; assumptions.
-- **`brief`**: guessed / agent-proposed / reset decisions — id, picked, `explain`, `decided_by`, rejected. Read-only; never runs tests. Filters: `--agent-only`, `--by`, `--unconfirmed`.
+- **`brief`**: with no files, guessed / agent-proposed / reset **decided** items first, then flexible notes. With `FILE` / `--files`, only records whose `covers` match those paths (decided first). Read-only; never runs tests. Filters: `--agent-only`, `--by`, `--unconfirmed`.
 - **`impact`**: lists docs and tests that still mention the id (also noted from `pdt check` when a record changed vs HEAD/`--base`).
 - **`alt` / `confirm` / `reject` / `flip`**: decision ids only. `confirm` accepts one or more ids; `confirm --all` confirms every decision; `confirm --impact low` confirms every decision with that impact (HTML review “confirm all in group”); `--via` records an agent that relayed the person's yes. `reject` writes a pending flip note only.
-- **`check`**: PLANNED/BLOCKED/SKIPPED are exit 0; missing author / agent explain / agent example are warnings; fingerprint drift, orphan ledger ids, `forbid` hits, and `[[assert]]` mismatches fail. `--gate` fails planned + blocked + guessed/agent-proposed/stale + budget (default budget still 5) + uncovered watched files when `watch` / `--uncovered` is set. `--docs` flags missing linked sections and retired ids left in Markdown.
+- **`check`**: PLANNED/BLOCKED/SKIPPED are exit 0; missing author / agent explain / agent example are warnings; fingerprint drift, orphan ledger ids, `forbid` hits, and `[[assert]]` mismatches fail. `--gate` fails **decided** planned + blocked + guessed/agent-proposed/stale + budget (default budget still 5) + uncovered watched files when `watch` / `--uncovered` is set. Flexible notes never fail the gate. `--docs` flags missing linked sections and retired ids left in Markdown.
 - **`review`**: markdown of decisions for a PR; lists constraints when not `--base`. Same filters as brief. Sorted by impact then status. `--interactive --by <person>`: confirm, reject (pending flip note in `pending-flips.jsonl`, no code change), or defer. `--html out.html`: phone-readable HTML grouped/sorted by `impact`, filterable by tag, with `explain` + examples first and low-impact confirm-all (copies `pdt confirm --impact low --by …`).
 - **`walk` / `next`**: agent walkthrough queue (high impact first). `--json` for machine-readable cards with question, choice, alternatives, explain, examples, references, and action strings.
 
@@ -310,10 +318,10 @@ Authoring, templates, and docs push plain facts into `[[constraint]]`. A `[[deci
 
 ## Loader validation (high level)
 
-- Unique ids across `decisions/`.
-- Decision must have `rule` and ≥1 `[[decision.rejected]]`, except `status = proposal` (rejected optional; warning if missing). Constraints have `rule` and no rejected. Retired records skip pin/check.
+- Unique ids across record files.
+- Decision must have `rule` and ≥1 `[[decision.rejected]]`, except `status = proposal` (rejected optional; warning if missing). Constraints have `rule` and no rejected. Flexible notes need `id` and `rule`/`text`. Retired records skip pin/check.
 - Not both `check` and `test`.
-- Level 2 (`check`) or level 3 with a present test file ⇒ each rejected needs a `patch`.
+- A rejected option does **not** need a `patch`. If `patch =` is set, the file must exist.
 - `depends` → decision or constraint ids; `assumes` → assumption ids.
 - Example: not both success-only and `error` conflicting shapes; comparator strings parse.
 - Legacy fields (`kind` single-node file, top-level `intent`/`question`/`chose`, `[[decision.alt]]`) → `record.format` with a migration hint to this document.
@@ -335,8 +343,8 @@ Authoring, templates, and docs push plain facts into `[[constraint]]`. A `[[deci
 ## Design rules
 
 1. **Every field is checked or not required.** Nothing advisory.
-2. **No new language, VCS, or platform.** Checks are commands; alternatives are patches; the graph is a few files in the repo.
-3. **A decision must be pinned.** If the check still passes with the alternative applied, report unpinned (error).
+2. **No new language, VCS, or platform.** Checks are commands; optional alternatives are `mutate` or patches; the graph is a few files in the repo.
+3. **A decision must hold.** The chosen code's test/check must pass. If an optional mutation is present and the check still passes with it applied, report unpinned (error).
 4. **A decision is something the AI would have asked about.** Names, helpers, and loop style never count.
 5. **The alternative must be one a sensible person could pick.** No straw alternatives.
 6. **Budget per PR:** a few pinned decisions at most; list the rest as minor choices.
@@ -347,4 +355,4 @@ Authoring, templates, and docs push plain facts into `[[constraint]]`. A `[[deci
 11. **The AI writes; the person decides.**
 12. **Exit non-zero rather than fake success.**
 
-`examples/todo-list` is a Rust example verified with level-2 `check`. `examples/pytest-shortener` proves level 3 via a configured runner.
+`examples/todo-list` is a Rust example verified with level-2 `check` and legacy patches. `examples/pytest-shortener` proves level 3 via a configured runner and optional `mutate`. `examples/design-only` uses `decisions.toml`.

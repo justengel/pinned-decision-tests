@@ -20,8 +20,8 @@ pdt confirm --all --by <person> [--via <agent>]
 pdt reject <id> --by <person> --note "…"
 pdt confirm --impact low --by <person> [--via <agent>]
 pdt flip <id> <value> --rule "…" --why "…" --by <person>
-pdt brief [--agent-only] [--by AUTHOR] [--unconfirmed]   # read-only; never runs tests
-pdt capture notes.md
+pdt brief [FILE ...] [--files FILE ...] [--agent-only] [--by AUTHOR] [--unconfirmed]   # read-only; never runs tests
+pdt capture notes.md   # default file decisions/decisions.toml
 pdt check --docs
 pdt diff --against main
 pdt review [--agent-only] [--by AUTHOR] [--unconfirmed]
