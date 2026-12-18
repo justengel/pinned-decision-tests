@@ -31,6 +31,8 @@ class DecisionResult:
     review: str = "guessed"             # confirmed | guessed | agent-proposed | stale | n/a
     review_note: str = ""
     example_fails: list[str] = field(default_factory=list)
+    flexible: bool = False
+    pin_kind: dict[str, str] = field(default_factory=dict)  # rejected -> patch | mutate
 
     @property
     def pinned(self) -> bool:
@@ -63,7 +65,7 @@ class Report:
     def failures(self, gate: bool) -> list[str]:
         out = []
         for r in (*self.decisions.values(), *self.constraints.values()):
-            if r.check in ("retired",):
+            if r.check in ("retired",) or r.flexible:
                 continue
             if r.check == "fail":
                 out.append(f"{r.id}: check fails")
@@ -75,17 +77,25 @@ class Report:
                 if state == "unpinned":
                     out.append(f"{r.id}: unpinned, verification still passes with {alt!r}")
                 elif state == "no-apply":
-                    out.append(f"{r.id}: the patch for {alt!r} no longer applies; "
-                               f"run: pdt alt {r.id} {_shell_word(alt)} --refresh")
+                    kind = r.pin_kind.get(alt, "patch")
+                    if kind == "mutate":
+                        out.append(f"{r.id}: the mutate for {alt!r} no longer applies uniquely")
+                    else:
+                        out.append(f"{r.id}: the patch for {alt!r} no longer applies; "
+                                   f"run: pdt alt {r.id} {_shell_word(alt)} --refresh")
+                elif state == "no-patch":
+                    out.append(f"{r.id}: patch for {alt!r} is missing")
             for msg in r.example_fails:
                 out.append(f"{r.id}: {msg}")
         for r in self.decisions.values():
-            if r.check == "retired":
+            if r.check == "retired" or r.flexible:
                 continue
             if gate and r.review != "confirmed":
                 label = "agent-proposed" if r.review == "agent-proposed" else r.review
                 out.append(f"{r.id}: {label}, needs a person to confirm or flip it")
         for r in self.constraints.values():
+            if r.flexible:
+                continue
             if gate and r.review in ("guessed", "agent-proposed", "stale"):
                 out.append(f"{r.id}: {r.review}, needs a person to reconfirm the constraint")
         for a in self.assumptions.values():
@@ -189,6 +199,35 @@ def pin_proof(g: Graph, node, patch: Path) -> tuple[str, str]:
         return ("unpinned" if r.ok else "pinned"), r.output
 
 
+def apply_mutate(work: Path, mutates) -> tuple[bool, str]:
+    """Apply unique string replacements. Fail if a replace matches 0 or >1 times."""
+    for mut in mutates:
+        rel = mut.file.replace("\\", "/")
+        path = work / rel
+        if not path.is_file():
+            return False, f"mutate file missing: {rel}"
+        text = path.read_text(encoding="utf-8")
+        n = text.count(mut.replace)
+        if n != 1:
+            return False, (
+                f"mutate replace matched {n} times in {rel} (need exactly 1): {mut.replace!r}"
+            )
+        path.write_text(text.replace(mut.replace, mut.with_, 1), encoding="utf-8", newline="\n")
+    return True, ""
+
+
+def mutate_proof(g: Graph, node, mutates) -> tuple[str, str]:
+    with tempfile.TemporaryDirectory(prefix="pdt-", ignore_cleanup_errors=True) as tmp:
+        work = Path(tmp) / "p"
+        work.mkdir()
+        copy_project(g.root, work)
+        ok, detail = apply_mutate(work, mutates)
+        if not ok:
+            return "no-apply", detail
+        r = verify(g, node, cwd=work)
+        return ("unpinned" if r.ok else "pinned"), r.output or detail
+
+
 def changed_since(g: Graph, base: str) -> list[str]:
     from .graph import parse_feature_bytes
     from . import records
@@ -201,6 +240,8 @@ def changed_since(g: Graph, base: str) -> list[str]:
 
     out: list[str] = []
     for n in g.of_kind("decision"):
+        if n.flexible:
+            continue
         patch_hit = {a.patch for a in n.rejected if a.patch} & changed_names
         if patch_hit:
             out.append(n.id)
@@ -231,7 +272,7 @@ def apply_review(g: Graph, n, confirmed, res: DecisionResult) -> None:
         return
     from .graph import is_agent_author
     c = confirmed.get(n.id)
-    if getattr(n, "retired", False):
+    if getattr(n, "retired", False) or getattr(n, "flexible", False):
         res.review = "n/a"
         return
     if n.kind == "constraint" and c is None:
@@ -268,8 +309,13 @@ def apply_review(g: Graph, n, confirmed, res: DecisionResult) -> None:
 
 def _verify_node(g: Graph, n, confirmed, pins: bool) -> DecisionResult:
     res = DecisionResult(n.id)
+    res.flexible = bool(getattr(n, "flexible", False))
     if getattr(n, "retired", False):
         res.check = "retired"
+        apply_review(g, n, confirmed, res)
+        return res
+    if res.flexible:
+        res.check = "unchecked"
         apply_review(g, n, confirmed, res)
         return res
     if getattr(n, "proposal", False) and n.level == 1:
@@ -290,10 +336,18 @@ def _verify_node(g: Graph, n, confirmed, pins: bool) -> DecisionResult:
             res.check = "pass" if r.ok else "fail"
         res.check_output = r.output
         for rej in n.rejected:
-            if getattr(n, "proposal", False) and not rej.patch:
+            if rej.mutate:
+                res.pin_kind[rej.value] = "mutate"
+                if pins and res.check == "pass":
+                    res.pins[rej.value], res.pin_output[rej.value] = mutate_proof(g, n, rej.mutate)
                 continue
-            patch = g.dir / rej.patch if rej.patch else None
-            if not patch or not patch.is_file():
+            if not rej.patch:
+                # Default: unit test / check / forbid / assert hold the choice.
+                # A named patch is opt-in mutation proof, never required.
+                continue
+            res.pin_kind[rej.value] = "patch"
+            patch = g.dir / rej.patch
+            if not patch.is_file():
                 res.pins[rej.value] = "no-patch"
             elif pins and res.check == "pass":
                 res.pins[rej.value], res.pin_output[rej.value] = pin_proof(g, n, patch)
@@ -328,6 +382,10 @@ def run(
 
     constraints: dict[str, DecisionResult] = {}
     for n in g.of_kind("constraint"):
+        if only and n.id not in only:
+            continue
+        constraints[n.id] = _verify_node(g, n, confirmed, pins=False)
+    for n in g.of_kind("flexible"):
         if only and n.id not in only:
             continue
         constraints[n.id] = _verify_node(g, n, confirmed, pins=False)
@@ -371,8 +429,12 @@ def review_only(g: Graph) -> Report:
         apply_review(g, n, confirmed, res)
         decisions[n.id] = res
     constraints: dict[str, DecisionResult] = {}
-    for n in g.of_kind("constraint"):
+    for n in (*g.of_kind("constraint"), *g.of_kind("flexible")):
         res = DecisionResult(n.id, check="unchecked")
+        res.flexible = bool(getattr(n, "flexible", False))
         apply_review(g, n, confirmed, res)
         constraints[n.id] = res
+    for n in g.of_kind("decision"):
+        if n.id in decisions:
+            decisions[n.id].flexible = bool(n.flexible)
     return Report(decisions, constraints, {}, [], g.budget)

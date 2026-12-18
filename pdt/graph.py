@@ -1,8 +1,10 @@
-"""Load the decision graph from feature files under <root>/decisions/.
+"""Load the decision graph from <root>/decisions.toml and <root>/decisions/.
 
-Each *.toml (except config.toml) is a feature file that holds many nodes:
-[[assumption]], [[constraint]] (alias [[boundary]]), and [[decision]] tables.
+Default record file is decisions/decisions.toml (or a top-level decisions.toml).
+Each *.toml (except config.toml) holds many nodes: [[assumption]],
+[[constraint]] (alias [[boundary]]), [[decision]], and [[flexible]] (alias [[note]]).
 Confirmations, staleness, depends, and the PR budget are per decision id.
+Multi-file layouts remain supported.
 """
 
 from __future__ import annotations
@@ -17,9 +19,12 @@ DIR = "decisions"
 CONFIG = "config.toml"
 LEDGER = "confirmed.jsonl"
 PENDING = "pending-flips.jsonl"
+DEFAULT_RECORDS = "decisions.toml"
 # Load order; "boundary" is accepted as an alias for constraint when reading.
-KINDS = ("assumption", "constraint", "decision")
-KIND_ALIASES = {"boundary": "constraint"}
+# "note" is an alias for non-blocking flexible prose.
+KINDS = ("assumption", "constraint", "decision", "flexible")
+KIND_ALIASES = {"boundary": "constraint", "note": "flexible"}
+BINDINGS = ("decided", "flexible")
 
 # Leading workaround text agents used before decided_by existed.
 # Author runs to end of line, first sentence period, or spaced em/en dash —
@@ -44,12 +49,21 @@ class Forbid:
 
 
 @dataclass
+class Mutate:
+    """Optional language-agnostic rejected-option edit (unique string replace)."""
+    file: str
+    replace: str
+    with_: str = ""  # TOML key: ``with``
+
+
+@dataclass
 class Rejected:
     value: str
     why: str = ""
-    patch: str = ""  # file name inside decisions/
+    patch: str = ""  # file name inside decisions/ (opt-in mutation proof)
     decided_by: str = ""  # optional; alias author when reading
     forbid: list[Forbid] = field(default_factory=list)
+    mutate: list[Mutate] = field(default_factory=list)
 
 
 @dataclass
@@ -114,6 +128,7 @@ class Node:
     supersedes: list[str] = field(default_factory=list)
     docs: list[str] = field(default_factory=list)  # e.g. DESIGN.md#section
     forbid: list[Forbid] = field(default_factory=list)
+    binding: str = "decided"  # decided | flexible (flexible never fails --gate)
 
     @property
     def retired(self) -> bool:
@@ -122,6 +137,20 @@ class Node:
     @property
     def proposal(self) -> bool:
         return self.status == "proposal"
+
+    @property
+    def flexible(self) -> bool:
+        """Non-blocking prose / notes. Load-bearing decided items stay binding=decided."""
+        return self.kind == "flexible" or self.binding == "flexible"
+
+    @property
+    def decided(self) -> bool:
+        """Load-bearing decision or constraint (not retired, not flexible)."""
+        return (
+            self.kind in ("decision", "constraint")
+            and not self.retired
+            and not self.flexible
+        )
 
     @property
     def level(self) -> int:
@@ -227,6 +256,12 @@ class Graph:
                 p = self.dir / rej.patch
                 if p.exists():
                     h.update(p.read_bytes())
+            for mut in rej.mutate:
+                h.update(mut.file.encode())
+                h.update(b"\0")
+                h.update(mut.replace.encode())
+                h.update(b"\0")
+                h.update(mut.with_.encode())
         for rel in sorted(node.covers):
             p = self.root / rel
             h.update(rel.encode())
@@ -239,9 +274,50 @@ class Graph:
 
 def find_root(start: Path) -> Path | None:
     for p in [start, *start.parents]:
-        if (p / DIR).is_dir():
+        if (p / DIR).is_dir() or (p / DEFAULT_RECORDS).is_file():
             return p
     return None
+
+
+def has_records(root: Path) -> bool:
+    return (root / DIR).is_dir() or (root / DEFAULT_RECORDS).is_file()
+
+
+def normalize_binding(raw: str) -> str:
+    s = (raw or "").strip().lower().replace("_", "-")
+    aliases = {
+        "": "decided",
+        "decided": "decided",
+        "load-bearing": "decided",
+        "loadbearing": "decided",
+        "hard": "decided",
+        "flexible": "flexible",
+        "note": "flexible",
+        "notes": "flexible",
+        "non-blocking": "flexible",
+        "nonblocking": "flexible",
+        "advisory": "flexible",
+    }
+    return aliases.get(s, s)
+
+
+def _norm_rel(rel: str) -> str:
+    return rel.replace("\\", "/").lstrip("./")
+
+
+def cover_matches(cover: str, rel: str) -> bool:
+    """True when a covers path/glob matches a project-relative file."""
+    cover = _norm_rel(cover)
+    rel = _norm_rel(rel)
+    if not cover or not rel:
+        return False
+    if cover == rel:
+        return True
+    from .runners import _glob_match
+    if any(ch in cover for ch in "*?[]") and _glob_match(cover, rel):
+        return True
+    prefix = cover.rstrip("/") + "/"
+    return rel.startswith(prefix)
 
 
 def _str(data: dict, key: str) -> str:
@@ -394,6 +470,26 @@ def normalize_impact(raw: str) -> str:
 IMPACT_RANK = {"high": 0, "medium": 1, "low": 2, "": 3}
 
 
+def _mutate_list(raw) -> list[Mutate]:
+    if not raw:
+        return []
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    out: list[Mutate] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        file = _str(item, "file") or _str(item, "path")
+        replace = _str(item, "replace") or _str(item, "from")
+        with_ = item.get("with", item.get("to", item.get("replacement", "")))
+        with_s = with_ if isinstance(with_, str) else ("" if with_ is None else str(with_))
+        if file and replace:
+            out.append(Mutate(file=file.replace("\\", "/"), replace=replace, with_=with_s))
+    return out
+
+
 def _forbid_list(raw) -> list[Forbid]:
     if not raw:
         return []
@@ -440,6 +536,7 @@ def _rejected(data: dict) -> list[Rejected]:
                 _str(a, "value"), _str(a, "why"), _str(a, "patch"),
                 decided_by=_author_field(a),
                 forbid=_forbid_list(a.get("forbid")),
+                mutate=_mutate_list(a.get("mutate")),
             ))
         if out:
             break
@@ -477,7 +574,7 @@ def _node_from(kind: str, data: dict, path: Path) -> Node | Problem:
     if not nid:
         return Problem("record.missing", path.stem, f"{path.name}: a [[{kind}]] has no id.",
                        f'Add id = "..." to the [[{kind}]] table.')
-    if kind in ("decision", "constraint"):
+    if kind in ("decision", "constraint", "flexible"):
         req = _list(data, "requires")
         why = _str(data, "why")
         decided_by = _author_field(data)
@@ -487,9 +584,12 @@ def _node_from(kind: str, data: dict, path: Path) -> Node | Problem:
             decided_by = lifted
         impact = normalize_impact(_str(data, "impact")) if kind == "decision" else ""
         tags = _list(data, "tags") if kind == "decision" else []
+        rule = _str(data, "rule") or (_str(data, "text") if kind == "flexible" else "")
+        binding = "flexible" if kind == "flexible" else normalize_binding(_str(data, "binding"))
         return Node(
             id=nid, kind=kind, path=path,
-            rule=_str(data, "rule"), why=why,
+            rule=rule, why=why,
+            text=_str(data, "text") if kind == "flexible" else "",
             explain=_str(data, "explain") if kind == "decision" else "",
             check=_str(data, "check"), test=_str(data, "test"),
             covers=_list(data, "covers"), depends=_list(data, "depends"), assumes=_list(data, "assumes"),
@@ -506,6 +606,7 @@ def _node_from(kind: str, data: dict, path: Path) -> Node | Problem:
             supersedes=_list(data, "supersedes"),
             docs=_list(data, "docs"),
             forbid=_forbid_list(data.get("forbid")),
+            binding=binding,
         )
     return Node(
         id=nid, kind=kind, path=path,
@@ -514,13 +615,13 @@ def _node_from(kind: str, data: dict, path: Path) -> Node | Problem:
 
 
 def _legacy_hint(path: Path, data: dict) -> Problem | None:
-    if "kind" in data and not any(k in data for k in ("decision", "assumption", "intent", "constraint", "boundary")):
+    if "kind" in data and not any(k in data for k in ("decision", "assumption", "intent", "constraint", "boundary", "flexible", "note")):
         return Problem(
             "record.format", path.stem,
             f"{path.name}: one-node-per-file format.",
             "Move it into a feature file as [[decision]] with id, rule, and [[decision.rejected]]. See docs/design.md.",
         )
-    if "intent" in data and not any(k in data for k in ("decision", "assumption", "constraint", "boundary")):
+    if "intent" in data and not any(k in data for k in ("decision", "assumption", "constraint", "boundary", "flexible", "note")):
         return Problem(
             "record.format", path.stem,
             f"{path.name}: [[intent]] is removed in v2.",
@@ -531,7 +632,7 @@ def _legacy_hint(path: Path, data: dict) -> Problem | None:
 
 def _iter_kind_entries(data: dict):
     """Yield (canonical_kind, entry) preserving feature-file kind aliases."""
-    for raw in ("assumption", "constraint", "boundary", "decision"):
+    for raw in ("assumption", "constraint", "boundary", "decision", "flexible", "note"):
         kind = KIND_ALIASES.get(raw, raw)
         for entry in data.get(raw, []):
             yield kind, entry
@@ -559,9 +660,16 @@ def load(root: Path) -> Graph:
             watch = [str(x) for x in raw_watch if str(x).strip()]
 
     asserts: list[Assertion] = []
-    for path in sorted(d.glob("*.toml")):
-        if path.name == CONFIG:
-            continue
+    record_paths: list[Path] = []
+    root_records = root / DEFAULT_RECORDS
+    if root_records.is_file():
+        record_paths.append(root_records)
+    if d.is_dir():
+        for path in sorted(d.glob("*.toml")):
+            if path.name == CONFIG:
+                continue
+            record_paths.append(path)
+    for path in record_paths:
         try:
             text = path.read_text(encoding="utf-8-sig")
             data = tomllib.loads(text) if text.strip() else {}
@@ -630,8 +738,8 @@ def load(root: Path) -> Graph:
         if not order and not saw_any:
             problems.append(Problem(
                 "record.empty", path.stem,
-                f"{path.name}: no [[assumption]], [[constraint]], [[decision]], or [[assert]] tables.",
-                "Add nodes with id fields, grouped by feature. See docs/design.md.",
+                f"{path.name}: no [[assumption]], [[constraint]], [[decision]], [[flexible]], or [[assert]] tables.",
+                "Add nodes with id fields. Prefer one decisions.toml. See docs/design.md.",
             ))
         file_order[path] = order
 
@@ -670,9 +778,21 @@ def _validate(g: Graph) -> None:
     for n in g.nodes.values():
         if n.kind == "assumption" and not n.text:
             add("record.missing", n.id, "assumption has no text.", "Write the assumption in one sentence.")
+        if n.kind == "flexible":
+            if not (n.rule or n.text):
+                add("record.missing", n.id, "flexible note has no rule or text.",
+                    'Add rule = "A non-blocking note."')
+            for rel in n.covers:
+                if _covers_missing(g, rel):
+                    add("covers.missing", n.id, f"covers {rel}, which does not exist.",
+                        "Fix the path relative to the project root.")
+            continue
         if n.kind not in ("decision", "constraint"):
             continue
         label = n.kind
+        if n.binding and n.binding not in BINDINGS:
+            add("record.binding", n.id, f"unknown binding {n.binding!r}.",
+                "Use binding = decided | flexible.")
         if n.status and n.status not in LIFECYCLE:
             add("record.status", n.id, f"unknown status {n.status!r}.",
                 "Use status = proposal | agent | confirmed | retired.")
@@ -700,6 +820,12 @@ def _validate(g: Graph) -> None:
                 add("ref.unknown", n.id, f"assumes {a!r}, which is not an assumption.",
                     "Name an assumption id, or remove it.")
         if n.retired:
+            continue
+        if n.flexible:
+            for rel in n.covers:
+                if _covers_missing(g, rel):
+                    add("covers.missing", n.id, f"covers {rel}, which does not exist.",
+                        "Fix the path relative to the project root.")
             continue
         if n.kind == "decision":
             if not n.decided_by.strip() and not n.proposal:
@@ -746,19 +872,20 @@ def _validate(g: Graph) -> None:
             for rej in n.rejected:
                 if not rej.value:
                     add("record.missing", n.id, "a rejected option has no value.", 'Add value = "..."')
-                # Need a patch once verification can run. Planned (missing file/engine)
-                # may name the rejection early without a patch yet.
-                # Proposals may be captured from speech with no patch/test yet.
-                if n.proposal:
-                    if rej.patch and not (g.dir / rej.patch).is_file():
-                        add("rejected.no-patch", n.id, f"patch {rej.patch} is missing.",
-                            "Record it again with pdt alt.")
-                    continue
-                if _verification_runnable(g, n) and not rej.patch:
-                    add("rejected.no-patch", n.id, f"rejected {rej.value!r} has no patch.",
-                        f"Edit the code to that option, then run: pdt alt {n.id} {rej.value} --why \"...\"")
-                elif rej.patch and not (g.dir / rej.patch).is_file():
-                    add("rejected.no-patch", n.id, f"patch {rej.patch} is missing.", "Record it again with pdt alt.")
+                # Patches and mutate are opt-in pin proofs. Default enforcement is
+                # the unit test / check / forbid / assert on the chosen code.
+                if rej.patch and not (g.dir / rej.patch).is_file():
+                    add("rejected.no-patch", n.id, f"patch {rej.patch} is missing.",
+                        "Restore the patch, or drop patch = and keep the rejected option as documentation.")
+                for mut in rej.mutate:
+                    if not mut.file or not mut.replace:
+                        add("rejected.mutate", n.id,
+                            f"rejected {rej.value!r} mutate needs file and replace.",
+                            'Use mutate = { file = "…", replace = "…", with = "…" }.')
+                    elif not (g.root / mut.file).is_file():
+                        add("rejected.mutate", n.id,
+                            f"mutate file {mut.file} is missing.",
+                            "Fix the path relative to the project root.")
         for i, ex in enumerate(n.examples):
             if not ex.given and not ex.error and not ex.expect:
                 add("example.empty", n.id, f"example {i} is empty.", "Add given/expect or error.")

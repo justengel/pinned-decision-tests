@@ -1,3 +1,3 @@
 """Pinned decision tests: decisions that a test holds in place."""
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"

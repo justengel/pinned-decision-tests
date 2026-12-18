@@ -13,9 +13,10 @@ from .graph import Graph, Node, Sample
 
 RULE_KEYS = (
     "id", "rule", "why", "explain", "decided_by", "impact", "tags",
-    "status", "supersedes", "docs", "check", "test", "covers", "depends", "assumes",
+    "status", "binding", "supersedes", "docs", "check", "test", "covers", "depends", "assumes",
 )
 ASSUMPTION_KEYS = ("id", "text", "check")
+FLEXIBLE_KEYS = ("id", "rule", "why", "covers", "docs", "status")
 
 
 def _val(v) -> str:
@@ -62,11 +63,23 @@ def dump_node(node: Node) -> str:
                 lines.append(f"{key} = {_val(v)}")
         return "\n".join(lines) + "\n"
 
+    if node.kind == "flexible":
+        lines = ["[[flexible]]"]
+        for key in FLEXIBLE_KEYS:
+            v = getattr(node, key)
+            if key == "rule" and not v:
+                v = node.text
+            if key == "id" or v:
+                lines.append(f"{key} = {_val(v)}")
+        return "\n".join(lines) + "\n"
+
     header = "[[constraint]]" if node.kind == "constraint" else "[[decision]]"
     example_header = "[[constraint.example]]" if node.kind == "constraint" else "[[decision.example]]"
     lines = [header]
     for key in RULE_KEYS:
         v = getattr(node, key)
+        if key == "binding" and (not v or v == "decided"):
+            continue
         if key == "id" or v:
             lines.append(f"{key} = {_val(v)}")
     if node.kind == "decision" and node.samples:
@@ -80,6 +93,8 @@ def dump_node(node: Node) -> str:
             lines.append(f"why = {_val(rej.why)}")
         if rej.patch:
             lines.append(f"patch = {_val(rej.patch)}")
+        if rej.mutate:
+            lines.append("mutate = " + _dump_mutate(rej.mutate))
         if rej.decided_by:
             lines.append(f"decided_by = {_val(rej.decided_by)}")
         if rej.forbid:
@@ -102,6 +117,21 @@ def _dump_forbid(f) -> str:
     return "{ " + ", ".join(parts) + " }"
 
 
+def _dump_one_mutate(m) -> str:
+    return (
+        "{ file = " + _val(m.file)
+        + ", replace = " + _val(m.replace)
+        + ", with = " + _val(m.with_)
+        + " }"
+    )
+
+
+def _dump_mutate(items) -> str:
+    if len(items) == 1:
+        return _dump_one_mutate(items[0])
+    return "[" + ", ".join(_dump_one_mutate(m) for m in items) + "]"
+
+
 def dump_assert(a) -> str:
     lines = ["[[assert]]", f"id = {_val(a.id)}"]
     if a.why:
@@ -114,11 +144,13 @@ def dump_assert(a) -> str:
 
 
 def dump_feature(nodes: list[Node], asserts: list | None = None) -> str:
-    by_kind: dict[str, list[Node]] = {"assumption": [], "constraint": [], "decision": []}
+    by_kind: dict[str, list[Node]] = {
+        "assumption": [], "constraint": [], "decision": [], "flexible": [],
+    }
     for n in nodes:
         by_kind.setdefault(n.kind, []).append(n)
     parts = []
-    for kind in ("assumption", "constraint", "decision"):
+    for kind in ("assumption", "constraint", "decision", "flexible"):
         for n in by_kind.get(kind, []):
             parts.append(dump_node(n).rstrip("\n"))
     for a in asserts or []:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .graph import DIR, Graph, Node, load, parse_feature_bytes
+from .graph import DEFAULT_RECORDS, DIR, Graph, Node, load, parse_feature_bytes
 from .runner import git, project_files
 
 BEGIN = re.compile(r"<!--\s*pdt:begin\s+id=([^\s]+)\s*-->")
@@ -92,7 +92,7 @@ def render_docs(g: Graph, paths: list[str] | None = None) -> list[str]:
 
 def _nodes_at(g: Graph, ref: str) -> dict[str, Node]:
     """Load decision/constraint nodes from feature files at a git ref."""
-    listed = git(["ls-tree", "-r", "--name-only", ref, "--", DIR], g.root)
+    listed = git(["ls-tree", "-r", "--name-only", ref, "--", DIR, DEFAULT_RECORDS], g.root)
     out: dict[str, Node] = {}
     if listed.returncode != 0:
         return out
