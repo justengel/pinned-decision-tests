@@ -8,7 +8,7 @@ covers = ["shortener.py"]
 [[decision.rejected]]
 value = "5"
 why = "Shorter codes collide sooner in even a small set of URLs."
-patch = "short-codes-are-seven.5.patch"
+mutate = { file = "shortener.py", replace = "CODE_LEN = 7", with = "CODE_LEN = 5" }
 
 [[decision.example]]
 given = { url = "https://example.com/a" }
