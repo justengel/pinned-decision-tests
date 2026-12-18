@@ -17,13 +17,14 @@ In the pinned-decision-tests repository, the same rules also live in root `AGENT
 
 ## Quick workflow
 
-1. **Orient:** `pdt brief` (open guessed / agent-proposed; filters `--agent-only` / `--by`) or `pdt summary`. Then `pdt check`. On id changes: `pdt impact <id>`.
-2. **New boundary:** `[[constraint]]` with `id` / `rule` in `decisions/<feature>.toml`.
-3. **New fork:** `[[decision]]` with `id`, `rule`, `decided_by = "agent:<name>"` (or a person), ≥1 `[[decision.rejected]]`. Add `explain` (1–2 sentences for the person) and `examples` (chosen/alt or before/after snippets); optional `impact` / `tags` for HTML review priority. Verify with words, `check = "…"`, or `test = "…"` matched by a user-defined `[runner.*]` (no built-in languages/engines).
-4. **Rejected code:** `pdt alt <id> <value> --why "…"`. Never write patches by hand.
+1. **Orient:** `pdt brief` (open guessed / agent-proposed; read-only, never runs tests; filters `--agent-only` / `--by`) or `pdt summary`. Then `pdt check`. On id changes: `pdt impact <id>`. Compare branches with `pdt diff --against main`.
+2. **Brainstorm:** `pdt capture notes.md` writes `status = proposal` immediately. Set `decided_by` only when the person (or you as `agent:…`) actually decided. Never mark a person as decider unless they said so. Run the contradiction notes `capture` prints.
+3. **New boundary:** `[[constraint]]` with `id` / `rule` in `decisions/<feature>.toml`.
+4. **New fork:** `[[decision]]` with `id`, `rule`, `decided_by = "agent:<name>"` (or a person), ≥1 `[[decision.rejected]]` (optional while `status = proposal`). Add `explain` (1–2 sentences for the person) and `examples` (chosen/alt or before/after snippets); optional `impact` / `tags` / `docs` / `forbid` / `covers`. Verify with words, `check = "…"`, or `test = "…"` matched by a user-defined `[runner.*]` (no built-in languages/engines).
+5. **Rejected code:** `pdt alt <id> <value> --why "…"`. Never write patches by hand.
    Stale patch ("no longer applies"): `pdt alt <id> <value> --refresh`; on conflict, edit the code to the rejected option and run `pdt alt <id> <value>`.
-5. **Human review:** `pdt review --agent-only` / `--interactive --by <person>` / `--html out.html` (phone layout + impact groups; low-impact confirm-all copies `pdt confirm --impact low --by …`). Or agent walkthrough: `pdt next --json` / `pdt walk --unconfirmed --json` — see [`walkthrough.md`](references/walkthrough.md). Reject = `pdt reject <id> --by <person> --note "…"` (pending flip only).
-6. **Finish:** run `pdt check`; fix failures/unpinned. Agent missing `explain`/`examples` is a warning. Do not invent confirmations.
+6. **Human review:** `pdt review --agent-only` / `--interactive --by <person>` / `--html out.html` (phone layout + impact groups; low-impact confirm-all copies `pdt confirm --impact low --by …`). Or agent walkthrough: `pdt next --json` / `pdt walk --unconfirmed --json` — see [`walkthrough.md`](references/walkthrough.md). Reject = `pdt reject <id> --by <person> --note "…"` (pending flip only).
+7. **Finish:** run `pdt check`; fix failures/unpinned. Agent missing `explain`/`examples` is a warning. Do not invent confirmations. Retire with `status = retired` instead of deleting.
 
 ## Statuses (short)
 
@@ -34,8 +35,9 @@ In the pinned-decision-tests repository, the same rules also live in root `AGENT
 | SKIPPED | `skip` matched |
 | AGENT-PROPOSED | unconfirmed agent `decided_by` |
 | GUESSED / STALE / CONFIRMED | confirmation ledger |
+| proposal / retired | `status` field: capture now / tombstone |
 
-`pdt check --gate` fails PLANNED, BLOCKED, guessed/agent-proposed/stale, and budget overruns. Missing author, explain, or example on an agent decision is a warning only.
+`pdt check --gate` fails PLANNED, BLOCKED, guessed/agent-proposed/stale, budget overruns, and uncovered watched files. Missing author, explain, or example on an agent decision is a warning only. Fingerprint drift and orphan ledger ids fail normal `pdt check`.
 
 ## Confirmations
 

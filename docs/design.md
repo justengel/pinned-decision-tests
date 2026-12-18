@@ -74,13 +74,18 @@ There is **no `intent`**. Grouping is the feature file name.
 | `decided_by` | no (warned if missing) | Who chose: person name, or `agent:…`. Read alias: `author`. |
 | `impact` | no | Optional review priority: `high` / `medium` / `low`. |
 | `tags` | no | Optional string labels for HTML/review filtering. |
-| `covers` | no | Paths (project-relative) this rule lives in. |
+| `covers` | no | Paths or globs (project-relative) this rule lives in. Missing paths are `covers.missing`. |
 | `depends` | no | Other decision ids this only makes sense after. |
 | `assumes` | no | Assumption ids this rests on. |
+| `docs` | no | Markdown links such as `DESIGN.md#section`. |
+| `forbid` | no | `[{ pattern, paths }]` plain-text bans (no runner). |
+| `status` | no | `proposal` \| `agent` \| `confirmed` \| `retired`. Ledger still owns confirmation. |
+| `supersedes` | no | Ids this record replaces; those ids must be `retired`. |
 | `check` | no | Bash command (verification level 2). |
 | `test` | no | `path::name` into the project's runner (level 3). |
-| `[[decision.rejected]]` | **required (≥1)** | What we decided against. |
+| `[[decision.rejected]]` | **required (≥1)** except `status = proposal` | What we decided against. |
 | `[[decision.example]]` | no | Executable examples (especially for level 3). |
+| `[[assert]]` | no | Cross-file constant check (JSON/TOML dotted path or file contains). |
 
 Not part of the format: `intent`, `question`, `chose`, `[[decision.alt]]` (use `rejected`).
 
@@ -155,6 +160,14 @@ check = ""   # optional bash; if set, must pass
 A test that exists and fails is still CHECK FAILS (exit 1) even without `--gate`.
 
 ### Runner config
+
+Optional watch list for the uncovered gate:
+
+```toml
+watch = ["src/**", "lib/**"]
+```
+
+`pdt check --gate` (and `--uncovered`) fails when a changed/new file matching those globs is not listed in any active `covers`. Without `--base`, every matching file in the tree is considered.
 
 Every level-3 project declares runners explicitly:
 
@@ -255,7 +268,7 @@ PDT_ROOT=... PDT_DECISION=short-codes-are-seven python3 -m pytest tests/test_cod
 
 ```
 pdt init
-pdt check [--gate] [--base REF] [--only ID ...] [--no-pins]
+pdt check [--gate] [--base REF] [--only ID ...] [--no-pins] [--docs] [--uncovered GLOB ...]
 pdt review [--base REF] [--unconfirmed] [--by AUTHOR] [--agent-only]
            [--interactive] [--html OUT]
 pdt walk [--unconfirmed] [--agent-only] [--by AUTHOR] [--json]
@@ -270,19 +283,22 @@ pdt alt ID VALUE --refresh            # re-cut a stale patch against current cod
 pdt confirm ID [ID ...]|--all|--impact LEVEL --by NAME [--via AGENT] [--note "..."]
 pdt reject ID --by NAME --note "..."   # pending flip note; no code change
 pdt flip ID VALUE --rule "..." --why "..." --by NAME
+pdt capture NOTES [--feature NAME] [--decided-by WHO]
+pdt render [PATH ...]
+pdt diff --against REF
 ```
 
 - **`summary`**: compact alignment list from the TOML. Decisions with rejected; constraints; assumptions.
-- **`brief`**: guessed / agent-proposed / reset decisions — id, picked, `explain`, `decided_by`, rejected. Filters: `--agent-only`, `--by`, `--unconfirmed`.
+- **`brief`**: guessed / agent-proposed / reset decisions — id, picked, `explain`, `decided_by`, rejected. Read-only; never runs tests. Filters: `--agent-only`, `--by`, `--unconfirmed`.
 - **`impact`**: lists docs and tests that still mention the id (also noted from `pdt check` when a record changed vs HEAD/`--base`).
 - **`alt` / `confirm` / `reject` / `flip`**: decision ids only. `confirm` accepts one or more ids; `confirm --all` confirms every decision; `confirm --impact low` confirms every decision with that impact (HTML review “confirm all in group”); `--via` records an agent that relayed the person's yes. `reject` writes a pending flip note only.
-- **`check`**: PLANNED/BLOCKED/SKIPPED are exit 0; missing author / agent explain / agent example are warnings; `--gate` fails planned + blocked + guessed/agent-proposed/stale + budget (default budget still 5).
+- **`check`**: PLANNED/BLOCKED/SKIPPED are exit 0; missing author / agent explain / agent example are warnings; fingerprint drift, orphan ledger ids, `forbid` hits, and `[[assert]]` mismatches fail. `--gate` fails planned + blocked + guessed/agent-proposed/stale + budget (default budget still 5) + uncovered watched files when `watch` / `--uncovered` is set. `--docs` flags missing linked sections and retired ids left in Markdown.
 - **`review`**: markdown of decisions for a PR; lists constraints when not `--base`. Same filters as brief. Sorted by impact then status. `--interactive --by <person>`: confirm, reject (pending flip note in `pending-flips.jsonl`, no code change), or defer. `--html out.html`: phone-readable HTML grouped/sorted by `impact`, filterable by tag, with `explain` + examples first and low-impact confirm-all (copies `pdt confirm --impact low --by …`).
 - **`walk` / `next`**: agent walkthrough queue (high impact first). `--json` for machine-readable cards with question, choice, alternatives, explain, examples, references, and action strings.
 
 ### Confirmations and fingerprints
 
-Each ledger line stores a **meaning fingerprint** (normalized rule, why, rejected values/whys; whitespace ignored) plus a content hash for covers/patches/depends. If meaning changes → **guessed** or **agent-proposed** with `confirmation reset since last edit`. Cover-only or dependency drift → **STALE**. Unconfirmed with an agent `decided_by` → **agent-proposed** (separate from guessed).
+Each ledger line stores a **meaning fingerprint** (normalized rule, why, rejected values/whys; whitespace ignored) plus a content hash for covers/patches/depends. Duplicate ledger rows are compacted to the latest per id. If meaning changes → **guessed** or **agent-proposed** with `confirmation reset since last edit`, and `pdt check` fails until reconfirm. Cover-only or dependency drift → **STALE**. Unconfirmed with an agent `decided_by` → **agent-proposed** (separate from guessed). Constraints use the same ledger; rewording a confirmed constraint also fails check. `status = confirmed` in TOML is advisory.
 
 **Legacy migration:** entries without `fp: true` are **lazy-rehashed** the first time they are read — bound to the current meaning/content and rewritten into the ledger. No one-time `pdt confirm --rehash` command. Author workaround text in `why` → see `decided_by` / `pdt migrate` above.
 
@@ -295,7 +311,7 @@ Authoring, templates, and docs push plain facts into `[[constraint]]`. A `[[deci
 ## Loader validation (high level)
 
 - Unique ids across `decisions/`.
-- Decision must have `rule` and ≥1 `[[decision.rejected]]`. Constraints have `rule` and no rejected.
+- Decision must have `rule` and ≥1 `[[decision.rejected]]`, except `status = proposal` (rejected optional; warning if missing). Constraints have `rule` and no rejected. Retired records skip pin/check.
 - Not both `check` and `test`.
 - Level 2 (`check`) or level 3 with a present test file ⇒ each rejected needs a `patch`.
 - `depends` → decision or constraint ids; `assumes` → assumption ids.

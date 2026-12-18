@@ -9,8 +9,10 @@ Each confirmation stores a **meaning fingerprint** (normalized rule, why, reject
 | Person accepts current meaning | **CONFIRMED** |
 | Unconfirmed + agent `decided_by` | **AGENT-PROPOSED** |
 | Unconfirmed + human/unknown author | **GUESSED** |
-| Rule / why / rejected meaning changes | **GUESSED** or **AGENT-PROPOSED** (`confirmation reset since last edit`) |
+| Rule / why / rejected meaning changes | **GUESSED** or **AGENT-PROPOSED** (`confirmation reset since last edit`); `pdt check` fails until reconfirm |
 | Covers or dependency drift only | **STALE** |
+| Ledger id missing from the tree | `pdt check` fails (retire as a tombstone or restore) |
+| Confirmed constraint reworded | needs reconfirm (`pdt confirm` accepts constraint ids) |
 
 ```
 pdt confirm <id> [<id> ...] --by <person> [--via <agent>] [--note "…"]
@@ -18,7 +20,10 @@ pdt confirm --all --by <person> [--via <agent>]
 pdt reject <id> --by <person> --note "…"
 pdt confirm --impact low --by <person> [--via <agent>]
 pdt flip <id> <value> --rule "…" --why "…" --by <person>
-pdt brief [--agent-only] [--by AUTHOR] [--unconfirmed]
+pdt brief [--agent-only] [--by AUTHOR] [--unconfirmed]   # read-only; never runs tests
+pdt capture notes.md
+pdt check --docs
+pdt diff --against main
 pdt review [--agent-only] [--by AUTHOR] [--unconfirmed]
 pdt review --interactive --by <person> [--agent-only]
 pdt review --html out.html [--agent-only] [--unconfirmed]

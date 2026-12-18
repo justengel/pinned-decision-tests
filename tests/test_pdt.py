@@ -818,8 +818,9 @@ class PdtTest(unittest.TestCase):
         # Meaning change resets to guessed.
         rec.write_text(text.replace("fits a short screen", "fits a huge screen"), encoding="utf-8")
         code, out = self.p.pdt("check", "--only", "list-shows-ten")
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         self.assertIn("confirmation reset since last edit", out)
+        self.assertIn("fingerprint no longer matches", out)
         brief = self.p.pdt("brief")
         self.assertEqual(brief[0], 0)
         self.assertIn("list-shows-ten", brief[1])
@@ -1388,6 +1389,31 @@ class PdtTest(unittest.TestCase):
         self.assertIn("impact-group", body)  # 0.4.1 grouping kept
         self.assertIn("Medium impact", body)
         self.assertNotIn("rej-grid", body)  # old wide grid removed
+
+    def test_brief_is_read_only_and_does_not_run_checks(self):
+        import time
+        # A check that sleeps would hang the old brief path (run with pins=False).
+        slow = py("import time; time.sleep(20)")
+        self.p.decision("list-shows-ten", check=slow)
+        self.p.commit()
+        before = (self.p.root / "decisions").joinpath("confirmed.jsonl")
+        t0 = time.monotonic()
+        code, out = self.p.pdt("brief")
+        elapsed = time.monotonic() - t0
+        self.assertEqual(code, 0, out)
+        self.assertIn("list-shows-ten", out)
+        self.assertIn("picked:", out)
+        self.assertLess(elapsed, 3.0, f"brief took {elapsed:.1f}s; it must not run tests")
+        self.assertFalse(before.exists())
+        # Walk/next likewise only need review status.
+        t0 = time.monotonic()
+        code, out = self.p.pdt("walk", "--json")
+        self.assertEqual(code, 0, out)
+        self.assertLess(time.monotonic() - t0, 3.0)
+        t0 = time.monotonic()
+        code, out = self.p.pdt("next", "--json")
+        self.assertEqual(code, 0, out)
+        self.assertLess(time.monotonic() - t0, 3.0)
 
 
 if __name__ == "__main__":

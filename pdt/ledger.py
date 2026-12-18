@@ -46,21 +46,39 @@ def _now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def read(g: Graph) -> dict[str, Confirmation]:
-    """Latest confirmation per decision. Lazy-rehashes legacy rows once."""
+def _row(d: dict) -> dict:
+    return {
+        "id": d["id"], "hash": d["hash"], "content": d.get("content", ""),
+        "by": d.get("by", ""), "at": d.get("at", ""),
+        "note": d.get("note", ""), "via": d.get("via", ""), "fp": True,
+    }
+
+
+def read(g: Graph, *, rewrite: bool = True) -> dict[str, Confirmation]:
+    """Latest confirmation per decision. Lazy-rehashes legacy rows once.
+
+    ``rewrite=False`` is for read-only commands (``pdt brief``): never write
+    the ledger, even when a legacy row would otherwise be rebound.
+
+    Duplicate ids keep the last row. When rewriting, the file is compacted
+    to one row per id (orphans are kept so ``pdt check`` can fail on them).
+    """
     out: dict[str, Confirmation] = {}
     p = g.dir / LEDGER
     if not p.exists():
         return out
     raw_lines = p.read_text(encoding="utf-8").splitlines()
-    entries: list[dict] = []
+    latest: dict[str, dict] = {}
+    order: list[str] = []
     changed = False
+    seen = 0
     for line in raw_lines:
         if not line.strip():
             continue
         d = json.loads(line)
         nid = d["id"]
-        if not d.get("fp") and nid in g.nodes and g.nodes[nid].kind == "decision":
+        seen += 1
+        if rewrite and not d.get("fp") and nid in g.nodes and g.nodes[nid].kind in ("decision", "constraint"):
             # Legacy: bind to current meaning + content so old ledgers keep working.
             d = {
                 "id": nid,
@@ -73,24 +91,56 @@ def read(g: Graph) -> dict[str, Confirmation]:
                 "fp": True,
             }
             changed = True
-        elif d.get("fp") and not d.get("content") and nid in g.nodes:
+        elif rewrite and d.get("fp") and not d.get("content") and nid in g.nodes:
             d = {**d, "content": g.content_hash(nid)}
             changed = True
-        entries.append(d)
+        elif not d.get("fp") and nid in g.nodes and g.nodes[nid].kind in ("decision", "constraint"):
+            # Read-only: still present the rebound meaning without writing.
+            d = {
+                **d,
+                "hash": g.meaning_fingerprint(nid),
+                "content": d.get("content") or g.content_hash(nid),
+                "fp": True,
+            }
+        if nid not in latest:
+            order.append(nid)
+        latest[nid] = d
         out[nid] = Confirmation(
             nid, d["hash"], d.get("by", ""), d.get("at", ""),
             d.get("note", ""), d.get("via", ""), d.get("content", ""),
             fp=bool(d.get("fp", True)),
         )
-    if changed:
+    if seen > len(latest):
+        changed = True
+    if rewrite and changed:
         with p.open("w", encoding="utf-8") as f:
-            for d in entries:
-                f.write(json.dumps({
-                    "id": d["id"], "hash": d["hash"], "content": d.get("content", ""),
-                    "by": d.get("by", ""), "at": d.get("at", ""),
-                    "note": d.get("note", ""), "via": d.get("via", ""), "fp": True,
-                }) + "\n")
+            for nid in order:
+                f.write(json.dumps(_row(latest[nid])) + "\n")
     return out
+
+
+def inspect(g: Graph, confirmed: dict[str, Confirmation] | None = None) -> list[str]:
+    """Check failures: orphan confirmation ids and fingerprint mismatches."""
+    confirmed = confirmed if confirmed is not None else read(g, rewrite=False)
+    fails: list[str] = []
+    for nid, c in confirmed.items():
+        node = g.nodes.get(nid)
+        if node is None:
+            fails.append(
+                f"{nid}: confirmation exists but the id is gone; "
+                "retire the decision as a tombstone or restore it"
+            )
+            continue
+        if node.kind not in ("decision", "constraint"):
+            continue
+        if node.retired:
+            continue
+        if c.fp and c.hash != g.meaning_fingerprint(nid):
+            fails.append(
+                f"{nid}: confirmation fingerprint no longer matches "
+                "(meaning changed; needs a person to reconfirm)"
+            )
+    return fails
 
 
 def _write_line(g: Graph, c: Confirmation) -> None:

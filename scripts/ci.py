@@ -32,7 +32,7 @@ def steps(root: Path = ROOT) -> list[Step]:
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(root), env.get("PYTHONPATH", "")) if p)
     return [
-        Step((py, "-m", "unittest", "tests.test_pdt"), root),
+        Step((py, "-m", "unittest", "tests.test_pdt", "tests.test_pdt_060"), root),
         Step((py, "scripts/validate_skill.py"), root),
         Step((py, "-m", "pdt", "check"), root / "examples" / "todo-list", env),
         Step((py, "-m", "pdt", "check"), root / "examples" / "pytest-shortener", env),

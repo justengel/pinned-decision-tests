@@ -33,12 +33,33 @@ _AGENT_AUTHOR_FORM = re.compile(
 )
 
 
+LIFECYCLE = ("proposal", "agent", "confirmed", "retired")
+
+
+@dataclass
+class Forbid:
+    """Plain-text ban: ``pattern`` must not appear under ``paths`` globs."""
+    pattern: str
+    paths: list[str] = field(default_factory=list)
+
+
 @dataclass
 class Rejected:
     value: str
     why: str = ""
     patch: str = ""  # file name inside decisions/
     decided_by: str = ""  # optional; alias author when reading
+    forbid: list[Forbid] = field(default_factory=list)
+
+
+@dataclass
+class Assertion:
+    """Cross-file constant check (no runner)."""
+    id: str
+    path: Path
+    left: dict = field(default_factory=dict)
+    right: dict = field(default_factory=dict)
+    why: str = ""
 
 
 @dataclass
@@ -89,9 +110,23 @@ class Node:
     why_migrated: bool = False  # True when decided_by was lifted from why
     impact: str = ""  # optional: high / medium / low (walk + HTML sort)
     tags: list[str] = field(default_factory=list)  # optional review labels
+    status: str = ""  # proposal | agent | confirmed | retired (empty = legacy)
+    supersedes: list[str] = field(default_factory=list)
+    docs: list[str] = field(default_factory=list)  # e.g. DESIGN.md#section
+    forbid: list[Forbid] = field(default_factory=list)
+
+    @property
+    def retired(self) -> bool:
+        return self.status == "retired"
+
+    @property
+    def proposal(self) -> bool:
+        return self.status == "proposal"
 
     @property
     def level(self) -> int:
+        if self.retired or self.proposal:
+            return 1 if not (self.test or self.check) else (3 if self.test else 2)
         if self.test:
             return 3
         if self.check:
@@ -134,6 +169,8 @@ class Graph:
     warnings: list[Problem] = field(default_factory=list)  # non-fatal
     budget: int = 5
     timeout: int = 300
+    watch: list[str] = field(default_factory=list)  # globs for uncovered gate
+    asserts: list[Assertion] = field(default_factory=list)
 
     @property
     def dir(self) -> Path:
@@ -161,7 +198,11 @@ class Graph:
         return records.dump_node(node).encode("utf-8")
 
     def meaning_fingerprint(self, node_id: str) -> str:
-        """Hash of normalized decision meaning (rule, why, rejected). Ignores whitespace."""
+        """Hash of normalized meaning (rule, why, rejected). Ignores whitespace.
+
+        Constraints hash rule + why (no rejected rows). Decisions keep the
+        historical rule/why/rejected fingerprint so existing ledgers still match.
+        """
         node = self.nodes[node_id]
         h = hashlib.sha256()
         def norm(s: str) -> bytes:
@@ -353,6 +394,42 @@ def normalize_impact(raw: str) -> str:
 IMPACT_RANK = {"high": 0, "medium": 1, "low": 2, "": 3}
 
 
+def _forbid_list(raw) -> list[Forbid]:
+    if not raw:
+        return []
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    out: list[Forbid] = []
+    for item in raw:
+        if isinstance(item, str):
+            if item.strip():
+                out.append(Forbid(item.strip(), []))
+            continue
+        if not isinstance(item, dict):
+            continue
+        pat = _str(item, "pattern") or _str(item, "text")
+        if not pat:
+            continue
+        out.append(Forbid(pat, _list(item, "paths") or _list(item, "path")))
+    return out
+
+
+def normalize_status(raw: str) -> str:
+    s = (raw or "").strip().lower()
+    aliases = {
+        "proposed": "proposal",
+        "draft": "proposal",
+        "agent-proposed": "agent",
+        "agent_proposed": "agent",
+        "retire": "retired",
+        "tombstone": "retired",
+    }
+    s = aliases.get(s, s)
+    return s if s in LIFECYCLE else s
+
+
 def _rejected(data: dict) -> list[Rejected]:
     out = []
     for key in ("rejected", "alt"):
@@ -362,10 +439,37 @@ def _rejected(data: dict) -> list[Rejected]:
             out.append(Rejected(
                 _str(a, "value"), _str(a, "why"), _str(a, "patch"),
                 decided_by=_author_field(a),
+                forbid=_forbid_list(a.get("forbid")),
             ))
         if out:
             break
     return out
+
+
+def _assert_from(data: dict, path: Path) -> Assertion | Problem:
+    nid = _str(data, "id").strip()
+    if not nid:
+        return Problem("record.missing", path.stem, f"{path.name}: an [[assert]] has no id.",
+                       'Add id = "..." to the [[assert]] table.')
+    left = _table(data, "left")
+    right = _table(data, "right")
+    if not left or not right:
+        # Compact form: file/json vs value or contains
+        if data.get("file") or data.get("json") or data.get("toml") or data.get("key"):
+            left = {
+                k: data[k] for k in ("file", "json", "toml", "key", "path")
+                if k in data
+            }
+        if "value" in data:
+            right = {"value": data["value"]}
+        elif data.get("contains") or data.get("in"):
+            right = {
+                "file": _str(data, "in") or _str(data, "doc") or _str(data, "contains_file"),
+                "contains": data.get("contains") if not isinstance(data.get("contains"), bool) else "",
+            }
+            if not right.get("contains") and "value" not in data:
+                right["contains"] = True
+    return Assertion(id=nid, path=path, left=left, right=right, why=_str(data, "why"))
 
 
 def _node_from(kind: str, data: dict, path: Path) -> Node | Problem:
@@ -398,6 +502,10 @@ def _node_from(kind: str, data: dict, path: Path) -> Node | Problem:
             why_migrated=migrated,
             impact=impact,
             tags=tags,
+            status=normalize_status(_str(data, "status")),
+            supersedes=_list(data, "supersedes"),
+            docs=_list(data, "docs"),
+            forbid=_forbid_list(data.get("forbid")),
         )
     return Node(
         id=nid, kind=kind, path=path,
@@ -436,6 +544,7 @@ def load(root: Path) -> Graph:
     file_order: dict[Path, list[str]] = {}
     budget, timeout = 5, 300
     runners = []
+    watch: list[str] = []
     cfg = d / CONFIG
     if cfg.exists():
         from .runners import parse_runners
@@ -443,7 +552,13 @@ def load(root: Path) -> Graph:
         budget = int(data.get("budget", budget))
         timeout = int(data.get("timeout", timeout))
         runners = parse_runners(data)
+        raw_watch = data.get("watch", data.get("uncovered", []))
+        if isinstance(raw_watch, str):
+            watch = [raw_watch]
+        elif isinstance(raw_watch, list):
+            watch = [str(x) for x in raw_watch if str(x).strip()]
 
+    asserts: list[Assertion] = []
     for path in sorted(d.glob("*.toml")):
         if path.name == CONFIG:
             continue
@@ -493,15 +608,35 @@ def load(root: Path) -> Graph:
                 continue
             nodes[result.id] = result
             order.append(result.id)
+        for entry in data.get("assert", []) if isinstance(data.get("assert", []), list) else []:
+            if not isinstance(entry, dict):
+                problems.append(Problem("record.syntax", path.stem,
+                                        f"{path.name}: [[assert]] entry is not a table.",
+                                        "Use [[assert]] followed by key = value lines."))
+                continue
+            parsed = _assert_from(entry, path)
+            if isinstance(parsed, Problem):
+                problems.append(parsed)
+                continue
+            if any(a.id == parsed.id for a in asserts) or parsed.id in nodes:
+                problems.append(Problem(
+                    "record.duplicate", parsed.id,
+                    f"id {parsed.id!r} appears more than once.",
+                    "Give each record a unique id across decisions/.",
+                ))
+                continue
+            asserts.append(parsed)
+            saw_any = True
         if not order and not saw_any:
             problems.append(Problem(
                 "record.empty", path.stem,
-                f"{path.name}: no [[assumption]], [[constraint]], or [[decision]] tables.",
+                f"{path.name}: no [[assumption]], [[constraint]], [[decision]], or [[assert]] tables.",
                 "Add nodes with id fields, grouped by feature. See docs/design.md.",
             ))
         file_order[path] = order
 
-    g = Graph(root, nodes, problems, file_order, runners=runners, budget=budget, timeout=timeout)
+    g = Graph(root, nodes, problems, file_order, runners=runners, budget=budget,
+              timeout=timeout, watch=watch, asserts=asserts)
     _validate(g)
     return g
 
@@ -538,6 +673,9 @@ def _validate(g: Graph) -> None:
         if n.kind not in ("decision", "constraint"):
             continue
         label = n.kind
+        if n.status and n.status not in LIFECYCLE:
+            add("record.status", n.id, f"unknown status {n.status!r}.",
+                "Use status = proposal | agent | confirmed | retired.")
         if not n.rule:
             add("record.missing", n.id, f"{label} has no rule.", 'Add rule = "One sentence of what is true."')
         if n.check and n.test:
@@ -548,26 +686,37 @@ def _validate(g: Graph) -> None:
             if parent is None or parent.kind not in ("decision", "constraint"):
                 add("ref.unknown", n.id, f"depends on {dep!r}, which is not a decision or constraint.",
                     "Name a decision or constraint id, or remove it.")
+        for sid in n.supersedes:
+            parent = g.nodes.get(sid)
+            if parent is None or parent.kind not in ("decision", "constraint"):
+                add("ref.unknown", n.id, f"supersedes {sid!r}, which is not a decision or constraint.",
+                    "Name an existing id, or remove it from supersedes.")
+            elif not parent.retired:
+                add("supersedes.active", n.id,
+                    f"supersedes {sid!r}, which is still active.",
+                    f'Set status = "retired" on {sid} (keep the rule as a tombstone).')
         for a in n.assumes:
             if g.nodes.get(a, Node("", "", Path())).kind != "assumption":
                 add("ref.unknown", n.id, f"assumes {a!r}, which is not an assumption.",
                     "Name an assumption id, or remove it.")
+        if n.retired:
+            continue
         if n.kind == "decision":
-            if not n.decided_by.strip():
+            if not n.decided_by.strip() and not n.proposal:
                 g.warnings.append(Problem(
                     "decision.no-author", n.id,
                     "decision has no decided_by / author.",
                     'Add decided_by = "agent:…" or decided_by = "<person>" '
                     "(alias: author). Agents: prefer agent:<name>.",
                 ))
-            if is_agent_author(n.decided_by):
-                if not n.explain.strip():
+            if is_agent_author(n.decided_by) or n.status == "agent":
+                if not n.explain.strip() and not n.proposal:
                     g.warnings.append(Problem(
                         "decision.no-explain", n.id,
                         "agent-proposed decision has no explain.",
                         'Add explain = "1–2 sentences of what changes for the person."',
                     ))
-                if not n.has_review_example():
+                if not n.has_review_example() and not n.proposal:
                     g.warnings.append(Problem(
                         "decision.no-example", n.id,
                         "agent-proposed decision has no example.",
@@ -575,9 +724,16 @@ def _validate(g: Graph) -> None:
                         "or [[decision.example]] given/expect rows.",
                     ))
             if not n.rejected:
-                add("decision.no-alternative", n.id, "decision names nothing it was chosen over.",
-                    "Add a [[decision.rejected]] a sensible person could have picked, "
-                    "or convert this to [[constraint]] if it is a plain fact / hard boundary.")
+                if n.proposal:
+                    g.warnings.append(Problem(
+                        "decision.proposal-incomplete", n.id,
+                        "proposal names nothing it was chosen over.",
+                        "Add [[decision.rejected]] before promoting this proposal.",
+                    ))
+                else:
+                    add("decision.no-alternative", n.id, "decision names nothing it was chosen over.",
+                        "Add a [[decision.rejected]] a sensible person could have picked, "
+                        "or convert this to [[constraint]] if it is a plain fact / hard boundary.")
             elif all(
                 (not rej.why.strip()) and rej.value.lower() in ("none", "n/a", "na", "-", "no alternative")
                 for rej in n.rejected
@@ -592,6 +748,12 @@ def _validate(g: Graph) -> None:
                     add("record.missing", n.id, "a rejected option has no value.", 'Add value = "..."')
                 # Need a patch once verification can run. Planned (missing file/engine)
                 # may name the rejection early without a patch yet.
+                # Proposals may be captured from speech with no patch/test yet.
+                if n.proposal:
+                    if rej.patch and not (g.dir / rej.patch).is_file():
+                        add("rejected.no-patch", n.id, f"patch {rej.patch} is missing.",
+                            "Record it again with pdt alt.")
+                    continue
                 if _verification_runnable(g, n) and not rej.patch:
                     add("rejected.no-patch", n.id, f"rejected {rej.value!r} has no patch.",
                         f"Edit the code to that option, then run: pdt alt {n.id} {rej.value} --why \"...\"")
@@ -601,12 +763,22 @@ def _validate(g: Graph) -> None:
             if not ex.given and not ex.error and not ex.expect:
                 add("example.empty", n.id, f"example {i} is empty.", "Add given/expect or error.")
         for rel in n.covers:
-            if not (g.root / rel).exists():
+            if _covers_missing(g, rel):
                 add("covers.missing", n.id, f"covers {rel}, which does not exist.",
                     "Fix the path relative to the project root.")
     for cycle in _cycles(g):
         add("depends.cycle", cycle[0], "depends forms a cycle: " + " -> ".join(cycle),
             "A decision cannot rest on itself.")
+
+
+def _covers_missing(g: Graph, rel: str) -> bool:
+    """True when a covers path/glob matches nothing on disk."""
+    rel = rel.replace("\\", "/").lstrip("./")
+    if any(ch in rel for ch in "*?[]"):
+        from .runners import _glob_match
+        from .runner import project_files
+        return not any(_glob_match(rel, f) for f in project_files(g.root))
+    return not (g.root / rel).exists()
 
 
 def _cycles(g: Graph) -> list[list[str]]:

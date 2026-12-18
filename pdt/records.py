@@ -13,7 +13,7 @@ from .graph import Graph, Node, Sample
 
 RULE_KEYS = (
     "id", "rule", "why", "explain", "decided_by", "impact", "tags",
-    "check", "test", "covers", "depends", "assumes",
+    "status", "supersedes", "docs", "check", "test", "covers", "depends", "assumes",
 )
 ASSUMPTION_KEYS = ("id", "text", "check")
 
@@ -71,6 +71,9 @@ def dump_node(node: Node) -> str:
             lines.append(f"{key} = {_val(v)}")
     if node.kind == "decision" and node.samples:
         lines.append("examples = [" + ", ".join(_dump_sample(s) for s in node.samples) + "]")
+    if node.forbid:
+        lines.append("forbid = [" + ", ".join(_dump_forbid(f) for f in node.forbid) + "]")
+    # status/docs also apply to constraints; RULE_KEYS already dumps them when set
     for rej in node.rejected:
         lines += ["", "[[decision.rejected]]", f"value = {_val(rej.value)}"]
         if rej.why:
@@ -79,6 +82,8 @@ def dump_node(node: Node) -> str:
             lines.append(f"patch = {_val(rej.patch)}")
         if rej.decided_by:
             lines.append(f"decided_by = {_val(rej.decided_by)}")
+        if rej.forbid:
+            lines.append("forbid = [" + ", ".join(_dump_forbid(f) for f in rej.forbid) + "]")
     for ex in node.examples:
         lines += ["", example_header]
         if ex.given:
@@ -90,7 +95,25 @@ def dump_node(node: Node) -> str:
     return "\n".join(lines) + "\n"
 
 
-def dump_feature(nodes: list[Node]) -> str:
+def _dump_forbid(f) -> str:
+    parts = [f"pattern = {_val(f.pattern)}"]
+    if f.paths:
+        parts.append(f"paths = {_val(f.paths)}")
+    return "{ " + ", ".join(parts) + " }"
+
+
+def dump_assert(a) -> str:
+    lines = ["[[assert]]", f"id = {_val(a.id)}"]
+    if a.why:
+        lines.append(f"why = {_val(a.why)}")
+    if a.left:
+        lines.append(f"left = {_val(a.left)}")
+    if a.right:
+        lines.append(f"right = {_val(a.right)}")
+    return "\n".join(lines) + "\n"
+
+
+def dump_feature(nodes: list[Node], asserts: list | None = None) -> str:
     by_kind: dict[str, list[Node]] = {"assumption": [], "constraint": [], "decision": []}
     for n in nodes:
         by_kind.setdefault(n.kind, []).append(n)
@@ -98,6 +121,8 @@ def dump_feature(nodes: list[Node]) -> str:
     for kind in ("assumption", "constraint", "decision"):
         for n in by_kind.get(kind, []):
             parts.append(dump_node(n).rstrip("\n"))
+    for a in asserts or []:
+        parts.append(dump_assert(a).rstrip("\n"))
     return "\n\n".join(parts) + "\n"
 
 
@@ -109,8 +134,9 @@ def write(g: Graph, node: Node) -> None:
         g.nodes[node.id] = node
     g.nodes[node.id] = node
     ordered = [g.nodes[i] for i in g.file_order[node.path] if i in g.nodes]
-    node.path.write_text(dump_feature(ordered), encoding="utf-8", newline="\n")
+    asserts = [a for a in getattr(g, "asserts", []) if a.path == node.path]
+    node.path.write_text(dump_feature(ordered, asserts), encoding="utf-8", newline="\n")
 
 
-def write_feature(path: Path, nodes: list[Node]) -> None:
-    path.write_text(dump_feature(nodes), encoding="utf-8", newline="\n")
+def write_feature(path: Path, nodes: list[Node], asserts: list | None = None) -> None:
+    path.write_text(dump_feature(nodes, asserts), encoding="utf-8", newline="\n")

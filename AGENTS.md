@@ -33,9 +33,11 @@ A **decision** is a fork you would have stopped to ask the person about. Record 
 | **GUESSED** | Unconfirmed (human/unknown author, or confirmation reset after a meaning edit) |
 | **STALE** | Confirmed meaning still matches, but covers/deps changed |
 | **CONFIRMED** | Person accepted this meaning (ledger fingerprint matches) |
+| **proposal** | `status = proposal`: spoken/captured; patch and test optional |
+| **retired** | Tombstone: rule kept, checks skipped, do not delete the row |
 
-- `pdt check` (normal): PLANNED / BLOCKED / SKIPPED are exit 0; unpinned / check fails are errors. Missing `decided_by`/`author` is a **warning**, not a failure. Agent-authored decisions missing `explain` or a review/executable example warn (`decision.no-explain` / `decision.no-example`) — still exit 0.
-- `pdt check --gate`: also fails PLANNED, BLOCKED, guessed/agent-proposed/stale, and budget overruns. SKIPPED does not fail the gate for the skip itself. Explain/example gaps stay warnings.
+- `pdt check` (normal): PLANNED / BLOCKED / SKIPPED are exit 0; unpinned / check fails / forbid hits / assert mismatches / ledger orphans / fingerprint drift are errors. Missing `decided_by`/`author` is a **warning**, not a failure. Agent-authored decisions missing `explain` or a review/executable example warn (`decision.no-explain` / `decision.no-example`) — still exit 0.
+- `pdt check --gate`: also fails PLANNED, BLOCKED, guessed/agent-proposed/stale, budget overruns, and (when `watch` or `--uncovered` is set) watched files with no covering decision. SKIPPED does not fail the gate for the skip itself. Explain/example gaps stay warnings. `covers.missing` fails check and is listed on `--gate`.
 - A check that cannot fail is not a pin. If `pdt check` says unpinned, fix the test, not the alternative. Exit non-zero rather than fake success.
 
 ---
@@ -62,17 +64,30 @@ Level-2 alternative: `check = "bash…"` from the project root (no runner needed
 
 ## Before editing
 
-1. `pdt brief` — open (guessed / agent-proposed) decisions one screen: id, picked, rejected. Filters: `--agent-only`, `--by <author>`, `--unconfirmed`. Or `pdt summary` for everything.
+1. `pdt brief` — open (guessed / agent-proposed) decisions one screen: id, picked, rejected. Read-only; never runs tests. Filters: `--agent-only`, `--by <author>`, `--unconfirmed`. Or `pdt summary` for everything.
 2. `pdt check` — trust confirmed / agent-proposed / guessed / stale / planned / blocked / skipped.
 3. If changing an existing id: `pdt impact <id>` (also noted from `pdt check` when a record changed vs HEAD / `--base`).
 
 ---
 
+## Brainstorm capture
+
+During a brainstorm, capture proposals immediately — do not wait for a patch:
+
+```
+pdt capture notes.md --source standup
+```
+
+- Writes `status = proposal` rows (default file `decisions/captured.toml`).
+- Sets `decided_by` only when the notes or `--decided-by` name someone. Never auto-mark a person as the decider.
+- Skips ids that already exist; flags contradictions with active rules / rejected options.
+- After the person decides, fill rejected/check/test and drop `status = proposal`.
+
 ## When the work makes a new fork
 
 Record only if a sensible person might have chosen the other way, and only if it changes something a user, caller, or operator can see.
 
-1. **Boundary** → `[[constraint]]` with `id` / `rule`. **Fork** → `[[decision]]` with `id`, `rule`, `decided_by` (alias `author`), optional `why` / `covers` / `depends` / `assumes`, and ≥1 `[[decision.rejected]]`.
+1. **Boundary** → `[[constraint]]` with `id` / `rule`. **Fork** → `[[decision]]` with `id`, `rule`, `decided_by` (alias `author`), optional `why` / `covers` / `depends` / `assumes` / `status` / `supersedes` / `docs` / `forbid`, and ≥1 `[[decision.rejected]]` (optional while `status = proposal`).
 2. Agents set `decided_by = "agent:<name>"` (e.g. `agent:Visual Docs`). That surfaces as **agent-proposed** until a person confirms. Do not put authorship only in `why`.
 3. For every agent-proposed fork, also set:
    - `explain = "…"` — 1–2 sentences of what changes for the person (shown first in HTML / walk).
@@ -89,9 +104,9 @@ Record only if a sensible person might have chosen the other way, and only if it
 
 Ledger: `decisions/confirmed.jsonl`. Each line stores a **meaning fingerprint** (normalized rule / why / rejected; whitespace ignored) plus a content hash for covers/deps.
 
-- Meaning edit → automatically **guessed** or **agent-proposed** (`confirmation reset since last edit`).
+- Meaning edit → automatically **guessed** or **agent-proposed** (`confirmation reset since last edit`) **and** `pdt check` fails until a person reconfirms.
 - Cover/dep drift alone → **STALE**.
-- Constraints are not confirmed.
+- Constraints can be confirmed. Rewording a confirmed constraint fails check until reconfirm.
 - Review queue: `pdt review --agent-only` / `--unconfirmed` / `--by <author>`; `pdt review --interactive --by <person>` (confirm / reject / defer). Reject writes `decisions/pending-flips.jsonl` (a flip request with a note — **no** immediate code change). HTML: `pdt review --html out.html` (phone layout + groups by optional `impact`, filters `tags`; low-impact confirm-all copies a `pdt confirm --impact low --by …` command; `explain` + examples first).
 - Optional review fields on `[[decision]]`: `explain`, `examples` (review snippets), `impact = "high"|"medium"|"low"`, `tags = ["…"]`. Budget gate default remains 5.
 - Legacy `why` lines that start with `Decided by: X`: load lifts them into `decided_by` (stops at end of line / first period / spaced em-dash — not hyphens); `… agent` → `agent:…`; `pdt migrate` rewrites the feature files.
@@ -138,4 +153,4 @@ Skill detail: [skills/pinned-decisions/references/walkthrough.md](skills/pinned-
 
 ## Before finishing
 
-Run `pdt check` and fix failures / unpinned results before stopping. Guessed, planned, or blocked may finish on a normal check; clearing them for ship is `--gate` / the person's concern.
+Run `pdt check` and fix failures / unpinned results before stopping. Guessed, planned, or blocked may finish on a normal check; clearing them for ship is `--gate` / the person's concern. Prefer `pdt diff --against main` when comparing branches, and retire rather than delete.

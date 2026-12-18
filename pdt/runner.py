@@ -57,10 +57,14 @@ class Report:
     budget: int
     impact_notes: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    extra_fails: list[str] = field(default_factory=list)
+    extra_notes: list[str] = field(default_factory=list)
 
     def failures(self, gate: bool) -> list[str]:
         out = []
         for r in (*self.decisions.values(), *self.constraints.values()):
+            if r.check in ("retired",):
+                continue
             if r.check == "fail":
                 out.append(f"{r.id}: check fails")
             if gate and r.check == "planned":
@@ -76,14 +80,20 @@ class Report:
             for msg in r.example_fails:
                 out.append(f"{r.id}: {msg}")
         for r in self.decisions.values():
+            if r.check == "retired":
+                continue
             if gate and r.review != "confirmed":
                 label = "agent-proposed" if r.review == "agent-proposed" else r.review
                 out.append(f"{r.id}: {label}, needs a person to confirm or flip it")
+        for r in self.constraints.values():
+            if gate and r.review in ("guessed", "agent-proposed", "stale"):
+                out.append(f"{r.id}: {r.review}, needs a person to reconfirm the constraint")
         for a in self.assumptions.values():
             if a.status == "broken":
                 out.append(f"{a.id}: assumption broken")
         if gate and len(self.changed) > self.budget:
             out.append(f"budget: {len(self.changed)} decisions changed, the budget is {self.budget}")
+        out.extend(self.extra_fails)
         return out
 
 
@@ -214,34 +224,21 @@ def _repo_rel(g: Graph, path: Path) -> str:
     return f"{prefix}{rel}" if prefix else rel
 
 
-def _verify_node(g: Graph, n, confirmed, pins: bool) -> DecisionResult:
-    res = DecisionResult(n.id)
-    if n.level == 1:
-        res.check = "unchecked"
-    else:
-        r = verify(g, n)
-        if r.planned:
-            res.check = "planned"
-        elif r.blocked:
-            res.check = "blocked"
-        elif r.skipped:
-            res.check = "skipped"
-        else:
-            res.check = "pass" if r.ok else "fail"
-        res.check_output = r.output
-        for rej in n.rejected:
-            patch = g.dir / rej.patch if rej.patch else None
-            if not patch or not patch.is_file():
-                res.pins[rej.value] = "no-patch"
-            elif pins and res.check == "pass":
-                res.pins[rej.value], res.pin_output[rej.value] = pin_proof(g, n, patch)
-    if n.kind != "decision":
+def apply_review(g: Graph, n, confirmed, res: DecisionResult) -> None:
+    """Fill review status from the ledger + meaning fingerprint. No tests."""
+    if n.kind not in ("decision", "constraint"):
         res.review = "n/a"
-        return res
+        return
     from .graph import is_agent_author
     c = confirmed.get(n.id)
+    if getattr(n, "retired", False):
+        res.review = "n/a"
+        return
+    if n.kind == "constraint" and c is None:
+        res.review = "n/a"
+        return
     if c is None:
-        if is_agent_author(n.decided_by):
+        if is_agent_author(n.decided_by) or getattr(n, "status", "") == "agent":
             res.review = "agent-proposed"
             res.review_note = f"by {n.decided_by}" if n.decided_by else ""
         else:
@@ -249,7 +246,7 @@ def _verify_node(g: Graph, n, confirmed, pins: bool) -> DecisionResult:
             if n.decided_by:
                 res.review_note = f"by {n.decided_by}"
     elif c.hash != g.meaning_fingerprint(n.id):
-        if is_agent_author(n.decided_by):
+        if is_agent_author(n.decided_by) or getattr(n, "status", "") == "agent":
             res.review = "agent-proposed"
             res.review_note = "confirmation reset since last edit"
         else:
@@ -267,10 +264,53 @@ def _verify_node(g: Graph, n, confirmed, pins: bool) -> DecisionResult:
         res.review, res.review_note = "confirmed", f"by {c.by} at {c.at}"
         if c.via:
             res.review_note += f" via {c.via}"
+
+
+def _verify_node(g: Graph, n, confirmed, pins: bool) -> DecisionResult:
+    res = DecisionResult(n.id)
+    if getattr(n, "retired", False):
+        res.check = "retired"
+        apply_review(g, n, confirmed, res)
+        return res
+    if getattr(n, "proposal", False) and n.level == 1:
+        res.check = "unchecked"
+        apply_review(g, n, confirmed, res)
+        return res
+    if n.level == 1:
+        res.check = "unchecked"
+    else:
+        r = verify(g, n)
+        if r.planned:
+            res.check = "planned"
+        elif r.blocked:
+            res.check = "blocked"
+        elif r.skipped:
+            res.check = "skipped"
+        else:
+            res.check = "pass" if r.ok else "fail"
+        res.check_output = r.output
+        for rej in n.rejected:
+            if getattr(n, "proposal", False) and not rej.patch:
+                continue
+            patch = g.dir / rej.patch if rej.patch else None
+            if not patch or not patch.is_file():
+                res.pins[rej.value] = "no-patch"
+            elif pins and res.check == "pass":
+                res.pins[rej.value], res.pin_output[rej.value] = pin_proof(g, n, patch)
+    apply_review(g, n, confirmed, res)
     return res
 
 
-def run(g: Graph, only: list[str] | None = None, base: str | None = None, pins: bool = True) -> Report:
+def run(
+    g: Graph,
+    only: list[str] | None = None,
+    base: str | None = None,
+    pins: bool = True,
+    *,
+    docs: bool = False,
+    uncovered: list[str] | None = None,
+    gate: bool = False,
+) -> Report:
     confirmed = ledger.read(g)
     assumptions: dict[str, AssumptionResult] = {}
     for a in g.of_kind("assumption"):
@@ -305,5 +345,34 @@ def run(g: Graph, only: list[str] | None = None, base: str | None = None, pins: 
         f"WARN {w.code}  {w.node}: {w.message} — {w.fix}"
         for w in g.warnings
     ]
+    extra_fails = list(ledger.inspect(g, confirmed))
+    extra_notes: list[str] = []
+    from .static import collect_static
+    static_fails, static_notes = collect_static(
+        g, docs=docs, uncovered=uncovered, gate=gate, base=base, only=only,
+    )
+    extra_fails.extend(static_fails)
+    extra_notes.extend(static_notes)
     return Report(decisions, constraints, assumptions, changed, g.budget,
-                  impact_notes=impact_notes, warnings=warnings)
+                  impact_notes=impact_notes, warnings=warnings,
+                  extra_fails=extra_fails, extra_notes=extra_notes)
+
+
+def review_only(g: Graph) -> Report:
+    """Ledger/fingerprint review status with no checks, tests, or pin proofs.
+
+    Used by ``pdt brief`` (and other read-only listings) so a hung or slow
+    suite cannot block a person from seeing open decisions.
+    """
+    confirmed = ledger.read(g, rewrite=False)
+    decisions: dict[str, DecisionResult] = {}
+    for n in g.of_kind("decision"):
+        res = DecisionResult(n.id, check="unchecked")
+        apply_review(g, n, confirmed, res)
+        decisions[n.id] = res
+    constraints: dict[str, DecisionResult] = {}
+    for n in g.of_kind("constraint"):
+        res = DecisionResult(n.id, check="unchecked")
+        apply_review(g, n, confirmed, res)
+        constraints[n.id] = res
+    return Report(decisions, constraints, {}, [], g.budget)
