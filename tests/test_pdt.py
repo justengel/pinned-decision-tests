@@ -645,6 +645,29 @@ class PdtTest(unittest.TestCase):
         self.assertTrue((ROOT / "templates" / "pre-commit-pdt-check").is_file())
         self.assertTrue((ROOT / "skills" / "pinned-decisions" / "SKILL.md").is_file())
 
+    def test_share_dir_reads_pyinstaller_meipass(self):
+        from pdt.share import share_dir
+
+        frozen = Path(self._tmp.name) / "meipass"
+        bundled = frozen / "pdt" / "share"
+        bundled.mkdir(parents=True)
+        (bundled / "AGENTS.md").write_text("frozen-agents\n", encoding="utf-8")
+        previous = getattr(sys, "_MEIPASS", None)
+        sys._MEIPASS = str(frozen)  # type: ignore[attr-defined]
+        try:
+            self.assertEqual(share_dir(), bundled)
+            self.assertEqual((share_dir() / "AGENTS.md").read_text(encoding="utf-8"), "frozen-agents\n")
+        finally:
+            if previous is None:
+                delattr(sys, "_MEIPASS")
+            else:
+                sys._MEIPASS = previous  # type: ignore[attr-defined]
+        # Editable / source checkout still resolves after the frozen override is gone.
+        self.assertEqual(
+            (ROOT / "AGENTS.md").read_text(encoding="utf-8"),
+            (share_dir() / "AGENTS.md").read_text(encoding="utf-8"),
+        )
+
     def test_init_is_idempotent_and_copies_optional_files(self):
         dest = Path(self._tmp.name) / "fresh"
         dest.mkdir()

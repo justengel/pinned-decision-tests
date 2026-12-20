@@ -25,11 +25,20 @@ python -m pip install build
 python -m build
 ```
 
+Standalone binary (PyInstaller is build-time only; the `pdt` package stays stdlib-only):
+
+```bash
+python -m pip install pyinstaller==6.22.3
+python scripts/build_binary.py
+python scripts/smoke_binary.py dist/pdt-linux-x64   # Windows: dist/pdt-windows-x64.exe
+```
+
 ## Project layout
 
 | Path | Role |
 | --- | --- |
 | `pdt/` | CLI and library (stdlib only) |
+| `packaging/` | PyInstaller entry point and spec for standalone binaries |
 | `skills/pinned-decisions/` | Portable Agent Skill (`npx skills add`) |
 | `AGENTS.md` | Agent-neutral project guide (also copied by `pdt init --with-agents`) |
 | `docs/design.md` | Format and runner contract |
