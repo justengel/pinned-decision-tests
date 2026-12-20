@@ -43,7 +43,7 @@ ADRs document intent; they drift. Unit tests lock behavior; they don’t say wha
 
 You don't write these by hand. The agent records the decisions and writes the tests; you answer the questions it would otherwise have interrupted you with, in one batch, when it suits you.
 
-1. **Install once:** `pipx install "git+https://github.com/justengel/pinned-decision-tests.git"`
+1. **Install once:** download a standalone binary, or `pipx install "git+https://github.com/justengel/pinned-decision-tests.git"`
 2. **Set up the project:** `pdt init --with-agents --with-skill` (adds `decisions/decisions.toml`, `AGENTS.md`, and the agent skill).
 3. **Work as usual.** Before editing files, the agent runs `pdt brief <files>`. When it makes a choice you would have been asked about (page size, error shape, a limit), it writes a one-line rule, the option it rejected, and a unit test that holds the chosen behavior. Non-binding notes go in `[[flexible]]`.
 4. **Review:** `pdt brief` (or `pdt review --agent-only` / `--interactive --by <you>` / `--html out.html`) lists open choices. On phone or in chat, `pdt next --json` / `pdt walk --unconfirmed --json` walks one decision at a time (high impact first) with `explain` + examples. Agents set `decided_by = "agent:…"`, optional `impact` / `tags` for HTML grouping. Say yes and confirm (`pdt confirm --impact low --by <you>` for a low-impact batch); reject (`pdt reject`) records a pending flip note without changing code; or flip when you want the other option applied.
@@ -82,15 +82,33 @@ flowchart LR
 
 ## 60-second quickstart
 
-Requires **Python ≥ 3.11** (stdlib only).
+Standalone binaries need no Python install. The `pipx` / `uv` path requires **Python ≥ 3.11** (stdlib only). `pdt` is not published to PyPI.
 
-`pdt` is a command-line tool installed straight from GitHub (it is not published to PyPI):
+**Windows (PowerShell)** — saves `pdt.exe` and puts it on your user PATH for this session:
+
+```powershell
+$dir = "$env:LOCALAPPDATA\pdt"; New-Item -ItemType Directory -Force -Path $dir | Out-Null; Invoke-WebRequest -Uri "https://github.com/justengel/pinned-decision-tests/releases/latest/download/pdt-windows-x64.exe" -OutFile "$dir\pdt.exe"; $env:Path = "$dir;$env:Path"
+```
+
+**Linux (x64)**:
+
+```bash
+mkdir -p "$HOME/.local/bin" && curl -fsSL -o "$HOME/.local/bin/pdt" "https://github.com/justengel/pinned-decision-tests/releases/latest/download/pdt-linux-x64" && chmod +x "$HOME/.local/bin/pdt"
+```
+
+Put `$HOME/.local/bin` on `PATH` if it is not already. Checksums: `SHA256SUMS` on the same release.
+
+**From GitHub with Python** (`pipx` or `uv`):
 
 ```bash
 pipx install "git+https://github.com/justengel/pinned-decision-tests.git"
 # or: uv tool install "git+https://github.com/justengel/pinned-decision-tests.git"
 # upgrade later: pipx upgrade pinned-decision-tests
+```
 
+Then, in your project:
+
+```bash
 cd your-project
 pdt init --with-agents --with-skill
 ```
@@ -277,7 +295,7 @@ python scripts/ci.py          # this repo
 pdt check --gate --base origin/main   # adopting repos after confirmations exist
 ```
 
-GitHub Actions workflow in this repo: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (Python 3.11–3.13 on Linux, plus Windows).
+GitHub Actions workflow in this repo: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (Python 3.11–3.13 on Linux, plus Windows). Standalone Windows and Linux binaries are built and smoke-tested by [`.github/workflows/release.yml`](.github/workflows/release.yml); a `v*` tag publishes `pdt-windows-x64.exe`, `pdt-linux-x64`, and `SHA256SUMS` to GitHub Releases.
 
 Optional pre-commit hook: [templates/pre-commit-pdt-check](templates/pre-commit-pdt-check) (`pdt init --with-pre-commit` runs `pdt check --gate`). Set `watch = ["src/**"]` in `decisions/config.toml` so `--gate` fails when a watched file has no covering decision.
 
@@ -315,7 +333,9 @@ That’s **PLANNED** (exit 0 on `pdt check`, fails `--gate`). Ship the record ea
 
 - **Experimental (0.x).** The record format may still change before 1.0; [CHANGELOG.md](CHANGELOG.md) will say how to migrate.
 - Package: `pinned-decision-tests` (CLI: `pdt`) · version see [CHANGELOG.md](CHANGELOG.md)
+- Install: standalone Windows/Linux binaries from GitHub Releases, or `pipx` / `uv` from this repository
 - Tests: `python -m unittest tests.test_pdt tests.test_pdt_060 tests.test_pdt_070` · full: `python scripts/ci.py`
+- Standalone binaries: `python scripts/build_binary.py` then `python scripts/smoke_binary.py dist/pdt-linux-x64` (or `dist/pdt-windows-x64.exe`)
 - Examples: `todo-list` (Rust + `check` + optional patches), `pytest-shortener` (pytest + `test` + `mutate`), `design-only` (constraints + planned, `decisions.toml`)
 
 ## Contributing

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Standalone single-file CLI binaries for Windows x64 (`pdt-windows-x64.exe`) and Linux x64 (`pdt-linux-x64`), built with PyInstaller. GitHub Releases publish those assets plus `SHA256SUMS` on `v*` tags. Frozen builds resolve bundled `pdt/share/` data (`AGENTS.md`, skill, templates) from `sys._MEIPASS` so `pdt init --with-agents --with-skill` works without a Python install or a repo checkout.
+
 ## 0.7.0
 
 Dogfooding cleanup: fewer files, patches opt-in, flexible notes, file-scoped brief.
